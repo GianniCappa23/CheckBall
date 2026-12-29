@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>CheckBall — Daily NBA Games</title>
+<meta name="description" content="Five daily NBA games: Shot Chart, Name That Game, Stat Twin, Runner-Up and the Sunday Trade Tree. Real stats, real charts, no guesses about the data — just your ball knowledge.">
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><circle cx='50' cy='50' r='46' fill='%23ff6b35'/><path d='M4 50h92M50 4v92M18 22c18 14 18 42 0 56M82 22c-18 14-18 42 0 56' stroke='%23101418' stroke-width='5' fill='none'/></svg>">
+</head>
+<body>
+<div class="rail rail-left" aria-hidden="true"><div class="ad-slot ad-rail">(Ads will be here)</div></div>
+<div class="rail rail-right" aria-hidden="true"><div class="ad-slot ad-rail">(Ads will be here)</div></div>
+
+<div class="page">
+  <header class="site-header">
+    <a class="brand" href="#/">
+      <span class="brand-ball" aria-hidden="true"></span>
+      <span class="brand-name">CHECK<em>BALL</em></span>
+    </a>
+    <nav class="site-nav">
+      <span class="streak-pill" id="streakPill" title="Total current streak across daily games">🔥 <b id="streakTotal">0</b></span>
+      <a href="#/archive" class="nav-link">Archive</a>
+      <a href="#/about" class="nav-link">About</a>
+    </nav>
+  </header>
+
+  <div class="ad-banner-mobile" aria-hidden="true"><div class="ad-slot ad-banner">(Ads will be here)</div></div>
+
+  <main id="view" class="view"></main>
+
+  <div class="ad-slot ad-footer" aria-hidden="true">(Ads will be here)</div>
+
+  <footer class="site-footer">
+    <p>CheckBall — daily NBA games built on real stats and real play-by-play. Not affiliated with the NBA.</p>
+    <p class="foot-small">Shot data: NBA Stats · Season stats &amp; award voting: Basketball-Reference · Win probability modelled from real score sequences.</p>
+  </footer>
+</div>
+
+<div id="modal" class="modal hidden" role="dialog" aria-modal="true"></div>
+
+<script src="assets/portraits_embed.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
