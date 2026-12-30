@@ -264,3 +264,57 @@ svg text{font-family:var(--font)}
 .picker-sub{color:var(--dim);font-size:.84rem;display:block}
 .picker-select{padding:8px 14px;flex:none}
 .combo-empty{padding:12px 14px;color:var(--dim);font-size:.9rem}
+
+/* ===== Phase 1: Ball Points, Heat Check, Store, cosmetics ===== */
+.streak-pill.bp-pill{border-color:#2f6f4f}
+.bp-line{color:var(--gold);font-weight:700;font-size:.95rem}
+.bp-line .bp-detail{color:var(--dim);font-weight:600;font-size:.84rem}
+
+.toast-stack{display:grid;gap:8px;margin:0 0 14px}
+.toast{background:#12291a;border:1px solid var(--green);border-radius:10px;padding:10px 14px;font-size:.95rem}
+
+.heat-panel{margin-bottom:16px}
+.heat-title{font-family:var(--font-display);font-size:1.3rem;margin:0 0 6px;letter-spacing:.02em}
+.heat-row{display:flex;align-items:center;gap:12px;padding:9px 6px;border-top:1px solid var(--line);color:var(--chalk);flex-wrap:wrap}
+.heat-row:hover{background:var(--bg2)}
+.heat-name{font-weight:700;flex:1;min-width:130px}
+.heat-streak{font-weight:800;min-width:52px}
+.heat-mult{color:var(--gold);font-weight:700;min-width:86px}
+.heat-status{color:var(--dim);font-size:.88rem;margin-left:auto}
+
+.store-h{font-family:var(--font-display);font-size:1.25rem;margin:22px 0 8px;letter-spacing:.02em}
+.store-item{display:flex;align-items:center;justify-content:space-between;gap:14px;background:var(--bg2);
+  border:1px solid var(--line);border-radius:12px;padding:13px 15px;margin-bottom:9px;flex-wrap:wrap}
+.store-main{display:flex;gap:13px;align-items:flex-start;flex:1;min-width:230px}
+.store-icon{font-size:1.5rem;line-height:1.2}
+.store-name{font-weight:800;font-size:1.02rem}
+.store-buy{display:flex;align-items:center;gap:9px;flex:none;flex-wrap:wrap}
+
+/* Cosmetics: flame tints are CSS filters over the 🔥 glyph (the glyph
+   itself never changes), applied wherever the flame is wrapped in
+   .flame-ico (header pill, Heat Check, home streak tags). */
+.flame-ico{display:inline-block}
+body.flame-blue .flame-ico{filter:hue-rotate(185deg) saturate(2.6)}
+body.flame-gold .flame-ico{filter:sepia(1) saturate(3.4) hue-rotate(2deg) brightness(1.15)}
+/* Frost Court: a cool tint over the Shot Chart court SVG only. */
+body.frost-court-on .sc-court svg{filter:hue-rotate(150deg) saturate(.6) brightness(1.18)}
+/* Gold Card share theme. */
+.share-box.gold{border-color:var(--gold);background:linear-gradient(160deg,#2b2110,#171106);color:#ffe9a8;
+  box-shadow:0 0 0 1px var(--gold),0 6px 22px rgba(245,192,68,.18)}
+
+/* App themes (cosmetics): variable-driven overrides of the default
+   "floodlit scoreboard" palette. */
+html.theme-neon{--bg:#070714;--bg2:#0d0d24;--panel:#12122b;--panel2:#1a1a3d;--line:#303064;
+  --chalk:#f2f2ff;--dim:#a6a6da;--faint:#6d6da6;--orange:#ff3d7f;--orange-d:#cf2a66;--teal:#22d3ee}
+html.theme-neon .streak-pill,html.theme-neon .fact-bubble{background:linear-gradient(180deg,#1b1b40,#12122b)}
+html.theme-neon .ad-slot{background:#0a0a1e}
+html.theme-hardwood{--bg:#e9dcc0;--bg2:#f4ead3;--panel:#fbf5e6;--panel2:#f1e5cb;--line:#c9b48d;
+  --chalk:#2b2115;--dim:#6f5c40;--faint:#9c8a68;--orange:#c2541f;--orange-d:#9c3f14;--teal:#0f766e;
+  --gold:#8a6d1f;--red:#c22f45;--green:#1e7d3c}
+html.theme-hardwood .streak-pill,html.theme-hardwood .fact-bubble{background:linear-gradient(180deg,#fdf8ec,#f1e5cb)}
+html.theme-hardwood .ad-slot{background:#efe3c8}
+html.theme-hardwood .court-wrap{background:#e7d5ab}
+html.theme-hardwood .modal-card{background:var(--panel)}
+html.theme-hardwood .hint-row,html.theme-hardwood .hard-box,html.theme-hardwood .tree-node,
+html.theme-hardwood .revive-box,html.theme-hardwood .hint-bar,html.theme-hardwood .store-item{background:var(--bg2)}
+html.theme-hardwood .share-box.gold{color:#5c4303}

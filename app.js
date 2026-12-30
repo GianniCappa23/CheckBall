@@ -57,9 +57,17 @@ function seededShuffle(arr, seedStr) {
 /* ---------- state ---------- */
 const SKEY = "checkball_state_v1";
 function loadState() {
-  try { return JSON.parse(localStorage.getItem(SKEY)) || { games: {} }; } catch (e) { return { games: {} }; }
+  try {
+    const raw = localStorage.getItem(SKEY);
+    if (raw) return JSON.parse(raw) || { games: {} };
+    /* Storage redundancy (Phase 1): localStorage was cleared but a
+       cookie mirror survives — restore the play state from it. */
+    const cm = cookieMirror();
+    if (cm && cm.state) { localStorage.setItem(SKEY, cm.state); return JSON.parse(cm.state) || { games: {} }; }
+    return { games: {} };
+  } catch (e) { return { games: {} }; }
 }
-function saveState(s) { localStorage.setItem(SKEY, JSON.stringify(s)); }
+function saveState(s) { localStorage.setItem(SKEY, JSON.stringify(s)); mirrorWrite(); }
 function gameState(id) {
   const s = loadState();
   if (!s.games[id]) s.games[id] = { streak: 0, lastWinDate: null, results: {} };
@@ -73,7 +81,21 @@ function recordResult(id, key, won, summary) {
   if (key === todayKey()) {
     if (won) {
       const y = new Date(); y.setDate(y.getDate() - 1);
-      g.streak = (g.lastWinDate === dateKey(y) || g.lastWinDate === key) ? (g.lastWinDate === key ? g.streak : g.streak + 1) : 1;
+      /* Streak Freeze hook (Phase 1 store perk): streaks break lazily,
+         right here, when the next win finds a gap since lastWinDate.
+         If the gap is whole missed periods (days; weeks for the
+         Tuesday tree), the streak was >= 2, and the player holds
+         enough freezes (one per missed period), consume them and
+         pretend the last win was "yesterday" — the streak survives.
+         With no freezes held this is exactly the old behaviour. */
+      const period = id === "tree" ? 7 : 1;
+      const prevKey = period === 1 ? dateKey(y) : addDaysKey(key, -period);
+      let lastWin = g.lastWinDate;
+      if (lastWin && lastWin !== key) {
+        const missed = Math.round((dayNumber(key) - dayNumber(lastWin)) / period) - 1;
+        if (missed > 0 && g.streak >= 2 && consumeFreezes(missed)) lastWin = prevKey;
+      }
+      g.streak = (lastWin === prevKey || lastWin === key) ? (lastWin === key ? g.streak : g.streak + 1) : 1;
       g.lastWinDate = key;
     } else if (g.lastWinDate !== key) {
       g.streak = 0;
@@ -90,6 +112,293 @@ function renderStreakPill() { const el = $("#streakTotal"); if (el) el.textConte
 function isPremium() {
   const q = (location.hash.split("?")[1] || "") + "&" + (location.search || "");
   return new URLSearchParams(q).get("premium") === "1";
+}
+
+/* ================= BALL POINTS (Phase 1) =================
+   Points, perks, cosmetics and achievements all live in ONE versioned
+   store (checkball_bp_v1), separate from the play state, and are
+   mirrored to a cookie + IndexedDB so a casual localStorage clear
+   restores them (design doc loophole 1c). BP is awarded ONCE per
+   game+date, the first time that play reaches a finished state; the
+   award record is kept in bp.awards so result screens and shares can
+   show it forever without ever re-awarding. */
+const BPKEY = "checkball_bp_v1";
+function defaultBP() {
+  return { v: 1, balance: 0, totalEarned: 0, awards: {}, bonus: {}, opens: {},
+    achievements: {}, achSeen: {},
+    perks: { freezes: 0, reviveCredits: 0, archivePassDate: null },
+    cosmetics: { owned: [], equipped: { theme: null, share: null, flame: null, court: null } } };
+}
+function loadBP() {
+  let bp = null;
+  try { bp = JSON.parse(localStorage.getItem(BPKEY)); } catch (e) {}
+  if (!bp || typeof bp !== "object") {
+    const cm = cookieMirror();
+    if (cm && cm.bp) {
+      try { bp = JSON.parse(cm.bp); localStorage.setItem(BPKEY, cm.bp); } catch (e) { bp = null; }
+    }
+  }
+  if (!bp || typeof bp !== "object") bp = defaultBP();
+  const d = defaultBP();
+  for (const k of Object.keys(d)) if (bp[k] == null) bp[k] = d[k];
+  bp.perks = Object.assign({}, d.perks, bp.perks || {});
+  bp.cosmetics = Object.assign({}, d.cosmetics, bp.cosmetics || {});
+  bp.cosmetics.equipped = Object.assign({}, d.cosmetics.equipped, (bp.cosmetics || {}).equipped || {});
+  return bp;
+}
+function saveBP(bp) { localStorage.setItem(BPKEY, JSON.stringify(bp)); mirrorWrite(); }
+function renderBPPill() { const el = $("#bpTotal"); if (el) el.textContent = loadBP().balance; }
+
+/* ---------- storage mirrors (cookie + IndexedDB) ---------- */
+function cookieMirror() {
+  try {
+    const m = document.cookie.match(/(?:^|; )checkball_mirror=([^;]*)/);
+    return m ? JSON.parse(decodeURIComponent(m[1])) : null;
+  } catch (e) { return null; }
+}
+function mirrorWrite() {
+  try {
+    /* The cookie copy of the BP store is COMPACT: balance, perks,
+       cosmetics, achievements and daily-bonus flags — the parts that
+       represent value. The award ledger and open-times are display /
+       anti-farm data and would blow the ~4KB cookie cap as they grow;
+       IndexedDB mirrors the FULL store for those. */
+    let cookieBP = localStorage.getItem(BPKEY);
+    try {
+      const full = JSON.parse(cookieBP);
+      if (full) { const c = Object.assign({}, full); delete c.awards; delete c.opens; delete c.achSeen; cookieBP = JSON.stringify(c); }
+    } catch (e) {}
+    const payload = { v: 1, bp: cookieBP, wallet: localStorage.getItem(WKEY) };
+    const st = localStorage.getItem(SKEY);
+    if (st && st.length < 2400) payload.state = st; // the full play state only fits in a cookie while it's young
+    const s = encodeURIComponent(JSON.stringify(payload));
+    if (s.length < 3800) document.cookie = "checkball_mirror=" + s + "; max-age=31536000; path=/; SameSite=Lax";
+    idbMirrorWrite({ bp: localStorage.getItem(BPKEY), wallet: payload.wallet, state: st });
+  } catch (e) {}
+}
+function idbMirrorWrite(snapshot) {
+  try {
+    if (!("indexedDB" in window)) return;
+    const req = indexedDB.open("checkball_mirror", 1);
+    req.onupgradeneeded = () => { try { req.result.createObjectStore("kv"); } catch (e) {} };
+    req.onsuccess = () => {
+      try {
+        const tx = req.result.transaction("kv", "readwrite");
+        tx.objectStore("kv").put(snapshot, "mirror");
+      } catch (e) {}
+    };
+  } catch (e) {}
+}
+/* Async one-shot restore: if localStorage has no play state at all but
+   IndexedDB holds a mirror (cookie too small / expired), restore and
+   re-render. Runs once at startup; harmless when IDB is unavailable
+   (e.g. the jsdom test env, which exercises the cookie path instead). */
+function idbMirrorRestore() {
+  try {
+    if (!("indexedDB" in window) || localStorage.getItem(SKEY)) return;
+    const req = indexedDB.open("checkball_mirror", 1);
+    req.onupgradeneeded = () => { try { req.result.createObjectStore("kv"); } catch (e) {} };
+    req.onsuccess = () => {
+      try {
+        const get = req.result.transaction("kv", "readonly").objectStore("kv").get("mirror");
+        get.onsuccess = () => {
+          const snap = get.result;
+          if (snap && !localStorage.getItem(SKEY)) {
+            try {
+              if (snap.state) localStorage.setItem(SKEY, snap.state);
+              if (snap.bp) localStorage.setItem(BPKEY, snap.bp);
+              if (snap.wallet) localStorage.setItem(WKEY, snap.wallet);
+              route();
+            } catch (e) {}
+          }
+        };
+      } catch (e) {}
+    };
+  } catch (e) {}
+}
+
+/* ---------- streaks & multipliers ---------- */
+function streakMultOf(streak) { return 1 + Math.min(Math.max(streak || 0, 0), 10) * 0.1; }
+/* The streak that's actually alive right now: the stored streak is
+   only "current" if the last win was today or one period ago. One
+   missed period is still shown as alive when a held freeze would
+   cover it (the freeze is consumed at the next result — see
+   recordResult); anything older is broken. */
+function effectiveStreak(id) {
+  const st = gameState(id);
+  if (!st.lastWinDate || !st.streak) return 0;
+  const period = id === "tree" ? 7 : 1;
+  const gap = Math.floor((dayNumber(todayKey()) - dayNumber(st.lastWinDate)) / period);
+  if (gap <= 1) return st.streak;
+  const missed = gap - 1;
+  if (st.streak >= 2 && loadBP().perks.freezes >= missed) return st.streak;
+  return 0;
+}
+
+/* ---------- the earn engine ---------- */
+function markOpened(id, date) {
+  const bp = loadBP();
+  const k = id + ":" + date;
+  if (!bp.opens[k]) { bp.opens[k] = Date.now(); saveBP(bp); }
+}
+/* Award BP for a finished play. opts: { base, gateMin, floorSecs,
+   revived, streakId }. Pipeline: speed gate (an implausibly fast
+   finish drops the base to the game's minimum tier) → revive halving
+   (floor) → × streak multiplier (that game's post-completion streak)
+   → × 1.5 premium boost (Phase 1 premium is the ?premium=1 simulation
+   and counts as cash premium; the record carries cashPremium so
+   Phase 2 can split redeemed premium out). Rounded to whole BP,
+   minimum 1 whenever the base is positive. */
+function awardBP(gameId, date, opts) {
+  const bp = loadBP();
+  const akey = gameId + ":" + date;
+  if (bp.awards[akey]) return bp.awards[akey];
+  let base = Math.max(0, Math.floor(opts.base || 0));
+  let gated = false;
+  const opened = bp.opens[akey];
+  if (opened && opts.floorSecs && base > (opts.gateMin || 0) && (Date.now() - opened) < opts.floorSecs * 1000) {
+    base = opts.gateMin || 0; gated = true;
+  }
+  let revived = false;
+  if (!gated && opts.revived && base > 0) { base = Math.floor(base / 2); revived = true; }
+  const sm = streakMultOf(effectiveStreak(opts.streakId || gameId));
+  const prem = isPremium();
+  const pm = prem ? 1.5 : 1;
+  const amt = base > 0 ? Math.max(1, Math.round(base * sm * pm)) : 0;
+  const rec = { bp: amt, base, streakMult: Math.round(sm * 100) / 100, premMult: pm, revived, speedGated: gated, cashPremium: prem, at: Date.now() };
+  bp.awards[akey] = rec;
+  bp.balance += amt; bp.totalEarned += amt;
+  saveBP(bp);
+  checkDailyBonus(date);
+  checkAchievements();
+  renderBPPill();
+  return rec;
+}
+function bpAwardFor(gameId, date) { return loadBP().awards[gameId + ":" + date] || null; }
+function bpLineHTML(gameId, date) {
+  const rec = bpAwardFor(gameId, date);
+  if (!rec || (rec.bp <= 0 && !rec.speedGated)) return "";
+  let line = `+${rec.bp} BP <span class="bp-detail">(base ${rec.base} × streak ${rec.streakMult.toFixed(1)}${rec.premMult > 1 ? " × premium 1.5" : ""})</span>`;
+  if (rec.revived) line += `<br><span class="bp-detail">Revive used — points halved.</span>`;
+  if (rec.speedGated) line += `<br><span class="bp-detail">Solved very fast — minimum points awarded.</span>`;
+  return `<p class="sub bp-line">🪙 ${line}</p>`;
+}
+function bpShareLine(gameId, date) {
+  const rec = bpAwardFor(gameId, date);
+  return rec && rec.bp > 0 ? `\nBP earned: ${rec.bp}` : "";
+}
+/* All-daily-games bonus: +50 BP, once per date, the first time every
+   daily game is finished for that date (Trade Tree joins the set on
+   Tuesdays only; Shot Chart counts its Easy mode). Flat 50 — no
+   multipliers, no revive halving. */
+function dailyFinished(id, date) {
+  const p = getPlay(id, date);
+  if (p && p.finished) return true;
+  return !!gameState(id).results[date];
+}
+function checkDailyBonus(date) {
+  const bp = loadBP();
+  if (bp.bonus[date]) return;
+  const ids = ["shotchart", "thatgame", "twin", "runnerup"];
+  if (isTuesdayKey(date)) ids.push("tree");
+  if (!ids.every(id => dailyFinished(id, date))) return;
+  bp.bonus[date] = 1;
+  bp.balance += 50; bp.totalEarned += 50;
+  saveBP(bp);
+  renderBPPill();
+}
+
+/* ---------- achievements (free track) ---------- */
+function countSolves() {
+  const s = loadState();
+  const seen = new Set();
+  if (s.plays) for (const [k, p] of Object.entries(s.plays)) if (p && p.finished && p.won) seen.add(k);
+  for (const [id, g] of Object.entries(s.games || {})) for (const [d, r] of Object.entries(g.results || {})) if (r && r.won) seen.add(id + ":" + d);
+  return seen.size;
+}
+const ACHIEVEMENTS = [
+  { id: "first-solve", name: "First Solve", bp: 10, desc: "Win any game, any day.",
+    prog: () => `${Math.min(countSolves(), 1)} / 1 solves`, done: () => countSolves() >= 1 },
+  { id: "perfect-hard", name: "First Perfect Hard", bp: 50, desc: "Score 100/100 in Shot Chart Hard.",
+    prog: () => { const s = loadState(); const hit = s.plays && Object.entries(s.plays).some(([k, p]) => k.startsWith("shotchart-hard:") && p && p.finished && p.score >= 100); return hit ? "100 / 100" : "Best still to come"; },
+    done: () => { const s = loadState(); return !!(s.plays && Object.entries(s.plays).some(([k, p]) => k.startsWith("shotchart-hard:") && p && p.finished && p.score >= 100)); } },
+  { id: "streak-7", name: "7-Day Streak", bp: 40, desc: "Reach a 7 streak in any one game (7 weeks for Trade Tree).",
+    prog: () => { const s = loadState(); const m = Math.max(0, ...Object.values(s.games || {}).map(g => g.streak || 0)); return `${Math.min(m, 7)} / 7`; },
+    done: () => { const s = loadState(); return Object.values(s.games || {}).some(g => (g.streak || 0) >= 7); } },
+  { id: "all-daily", name: "First Full House", bp: 25, desc: "Finish every daily game on one day (earns the +50 BP daily bonus too).",
+    prog: () => Object.keys(loadBP().bonus).length ? "Done" : "0 / 1 full days", done: () => Object.keys(loadBP().bonus).length >= 1 },
+  { id: "solves-25", name: "25 Total Solves", bp: 40, desc: "Win 25 puzzles across all games.",
+    prog: () => `${Math.min(countSolves(), 25)} / 25 solves`, done: () => countSolves() >= 25 },
+  { id: "first-tree", name: "First Trade Tree", bp: 20, desc: "Complete a Trade Tree on a Tuesday.",
+    prog: () => { const s = loadState(); const hit = s.plays && Object.entries(s.plays).some(([k, p]) => k.startsWith("tree:") && p && p.finished); return hit ? "Completed" : "Not yet"; },
+    done: () => { const s = loadState(); return !!(s.plays && Object.entries(s.plays).some(([k, p]) => k.startsWith("tree:") && p && p.finished)); } },
+];
+function checkAchievements() {
+  const bp = loadBP();
+  let changed = false;
+  for (const a of ACHIEVEMENTS) {
+    if (!bp.achievements[a.id] && a.done()) {
+      bp.achievements[a.id] = { at: Date.now(), bp: a.bp };
+      bp.balance += a.bp; bp.totalEarned += a.bp;
+      changed = true;
+    }
+  }
+  if (changed) { saveBP(bp); renderBPPill(); }
+  return changed;
+}
+/* Toast lines for achievements unlocked but not yet shown; rendering
+   them marks them seen, so each unlock is announced exactly once. */
+function toastHTML() {
+  const bp = loadBP();
+  const fresh = ACHIEVEMENTS.filter(a => bp.achievements[a.id] && !bp.achSeen[a.id]);
+  if (!fresh.length) return "";
+  fresh.forEach(a => { bp.achSeen[a.id] = 1; });
+  saveBP(bp);
+  return `<div class="toast-stack">${fresh.map(a => `<div class="toast">🏆 Achievement unlocked: <b>${esc(a.name)}</b> — +${a.bp} BP</div>`).join("")}</div>`;
+}
+
+/* ---------- perk helpers (consumed by the existing systems) ---------- */
+function consumeFreezes(n) {
+  const bp = loadBP();
+  if (bp.perks.freezes < n) return false;
+  bp.perks.freezes -= n;
+  saveBP(bp);
+  return true;
+}
+function reviveCreditCount() { return loadBP().perks.reviveCredits; }
+function useReviveCredit() {
+  const bp = loadBP();
+  if (bp.perks.reviveCredits <= 0) return false;
+  bp.perks.reviveCredits -= 1;
+  saveBP(bp);
+  return true;
+}
+function hasArchivePass() { return loadBP().perks.archivePassDate === todayKey(); }
+
+/* ---------- cosmetics ---------- */
+const COSMETICS = [
+  { id: "theme-neon", cat: "theme", key: "neon", name: "Neon Nights", kind: "App theme", price: 200, desc: "A neon-soaked night palette for the whole site." },
+  { id: "theme-hardwood", cat: "theme", key: "hardwood", name: "Hardwood", kind: "App theme", price: 200, desc: "Warm parquet tones — the light theme." },
+  { id: "share-gold", cat: "share", key: "gold", name: "Gold Card", kind: "Share-card theme", price: 300, desc: "Your share cards go gold." },
+  { id: "flame-blue", cat: "flame", key: "blue", name: "Blue Flame", kind: "Flame style", price: 150, desc: "Streak flames burn blue (a CSS tint on the 🔥)." },
+  { id: "flame-gold", cat: "flame", key: "gold", name: "Gold Flame", kind: "Flame style", price: 250, desc: "Streak flames burn gold (a CSS tint on the 🔥)." },
+  { id: "court-frost", cat: "court", key: "frost", name: "Frost Court", kind: "Shot-chart court tint · Seasonal", price: 200, seasonal: true, desc: "An icy tint over the Shot Chart court. Summer Drop — on sale until 31 January." },
+];
+function seasonalAvailable(item) {
+  if (!item.seasonal) return true;
+  const m = new Date().getMonth(); // Dec (11) / Jan (0) window for the Summer Drop
+  return m === 11 || m === 0;
+}
+function applyCosmetics() {
+  const eq = loadBP().cosmetics.equipped;
+  const de = document.documentElement;
+  de.classList.toggle("theme-neon", eq.theme === "neon");
+  de.classList.toggle("theme-hardwood", eq.theme === "hardwood");
+  if (document.body) {
+    document.body.classList.toggle("flame-blue", eq.flame === "blue");
+    document.body.classList.toggle("flame-gold", eq.flame === "gold");
+    document.body.classList.toggle("frost-court-on", eq.court === "frost");
+  }
 }
 
 /* ---------- per-puzzle play state (one attempt per puzzle, resumable) ----------
@@ -137,11 +446,13 @@ function usePremiumRevive(gameId, date) {
    grants in that game. adPhase: null | "playing" | "claim". */
 function revivePromptHTML(p, gameId, date, adPhase, effectText) {
   const prem = premiumReviveAvailable(gameId, date);
+  const credits = reviveCreditCount();
   return `<div class="revive-box" id="${p}RevivePrompt">
     <p style="font-size:1.15rem;margin:0 0 4px"><b>💔 That's a loss… unless you revive.</b></p>
     <p class="small">${effectText}</p>
     <div class="ad-slot ad-banner" aria-hidden="true">(Ads will be here)</div>
     <div class="row-flex mt">
+      ${credits > 0 ? `<button type="button" class="btn" id="${p}ReviveCredit">🎟 Use revive credit (${credits} held) — instant, no ad</button>` : ""}
       ${prem ? `<button type="button" class="btn" id="${p}ReviveFree">⚡ Premium free revive — no ad</button>` : ""}
       ${adPhase === "playing" ? `<button type="button" class="btn" disabled>Ad playing…</button>`
         : adPhase === "claim" ? `<button type="button" class="btn" id="${p}ReviveClaim">Claim revive</button>`
@@ -150,6 +461,8 @@ function revivePromptHTML(p, gameId, date, adPhase, effectText) {
     </div></div>`;
 }
 function wireRevivePrompt(p, gameId, date, getPhase, setPhase, rerender, onRevive, onGiveUp) {
+  const credit = document.getElementById(p + "ReviveCredit");
+  if (credit) credit.addEventListener("click", () => { if (useReviveCredit()) onRevive("credit"); });
   const free = document.getElementById(p + "ReviveFree");
   if (free) free.addEventListener("click", () => { usePremiumRevive(gameId, date); onRevive("premium"); });
   const watch = document.getElementById(p + "ReviveWatch");
@@ -179,7 +492,12 @@ function currentWallet() {
   let w = null;
   try { w = JSON.parse(localStorage.getItem(WKEY)); } catch (e) {}
   if (!w || typeof w !== "object" || typeof w.std !== "number" || !w.anchor) {
-    w = { std: 3, anchor: todayKey(), premDay: null, prem: 3 };
+    /* Cookie-mirror restore (Phase 1 storage redundancy). */
+    const cm = cookieMirror();
+    if (cm && cm.wallet) { try { w = JSON.parse(cm.wallet); } catch (e) { w = null; } }
+  }
+  if (!w || typeof w !== "object" || typeof w.std !== "number" || !w.anchor) {
+    w = { std: 3, anchor: todayKey(), premDay: null, prem: 3, purchased: 0 };
     localStorage.setItem(WKEY, JSON.stringify(w));
   }
   let dirty = false;
@@ -191,17 +509,26 @@ function currentWallet() {
     dirty = true;
   } else if (elapsed < 0) { w.anchor = today; dirty = true; }
   if (typeof w.prem !== "number") { w.prem = 3; dirty = true; }
+  /* Purchased hints (Store perk) sit in their own counter, added on top
+     of whichever balance is active. Refills only ever reset std/prem,
+     so purchased hints are never removed by a refill and the total can
+     exceed the refill cap. */
+  if (typeof w.purchased !== "number") { w.purchased = 0; dirty = true; }
   const premium = isPremium();
   if (premium && w.premDay !== today) { w.prem = 3; w.premDay = today; dirty = true; }
-  if (dirty) localStorage.setItem(WKEY, JSON.stringify(w));
-  return { w, premium, balance: premium ? w.prem : w.std, nextRefill: addDaysKey(w.anchor, 14) };
+  if (dirty) { localStorage.setItem(WKEY, JSON.stringify(w)); mirrorWrite(); }
+  return { w, premium, purchased: w.purchased, balance: (premium ? w.prem : w.std) + w.purchased, nextRefill: addDaysKey(w.anchor, 14) };
 }
 function hintInfo() { const c = currentWallet(); return { balance: c.balance, premium: c.premium, nextRefill: c.nextRefill }; }
 function spendHint() {
   const c = currentWallet();
   if (c.balance <= 0) return false;
-  if (c.premium) c.w.prem -= 1; else c.w.std -= 1;
+  /* Spend the refillable balance first, purchased hints last — that
+     way a refill can never strand or erase a bought hint. */
+  if (c.premium) { if (c.w.prem > 0) c.w.prem -= 1; else c.w.purchased -= 1; }
+  else { if (c.w.std > 0) c.w.std -= 1; else c.w.purchased -= 1; }
   localStorage.setItem(WKEY, JSON.stringify(c.w));
+  mirrorWrite();
   renderHintPill();
   return true;
 }
@@ -289,7 +616,8 @@ function faceHTML(name, portrait) {
 }
 function shareBlock(gameTitle, key, lines) {
   const text = `🏀 CheckBall — ${gameTitle}\n${fmtDate(key)}\n${lines}\ncheckballgame.com`;
-  return `<div class="share-box">${esc(text)}</div>
+  const gold = loadBP().cosmetics.equipped.share === "gold";
+  return `<div class="share-box${gold ? " gold" : ""}">${esc(text)}</div>
     <div class="row-flex"><button class="btn" id="copyShare">Copy result</button>
     <button class="btn ghost" onclick="hideModal()">Close</button></div>`;
 }
@@ -308,10 +636,14 @@ async function route() {
   const { parts, params } = parseRoute();
   renderStreakPill();
   renderHintPill();
+  renderBPPill();
+  applyCosmetics();
   try {
     if (parts.length === 0) return renderHome();
     if (parts[0] === "game") return renderGame(parts[1], params);
     if (parts[0] === "archive") return renderArchive(parts[1]);
+    if (parts[0] === "store") return renderStore();
+    if (parts[0] === "premium") return renderPremium();
     if (parts[0] === "about") return renderAbout();
     return renderHome();
   } catch (e) {
@@ -327,8 +659,44 @@ const GAMES = [
   { id: "tree", icon: "🌳", name: "Trade Tree", desc: "Trace what a trade eventually became, link by link. The Tuesday deep-cut.", tag: "Tuesdays", weekly: true },
 ];
 
+/* Heat Check: one row per game — live streak, the points multiplier
+   that streak currently earns, and whether today's (or Tuesday's)
+   puzzle is done. Trade Tree's "today" is its Tuesday: before Tuesday
+   it points at the upcoming unlock, after Tuesday it reports on the
+   most recent one. */
+function heatCheckHTML(key) {
+  const rows = GAMES.map(g => {
+    const streak = effectiveStreak(g.id);
+    const mult = streakMultOf(streak).toFixed(1);
+    let status;
+    if (g.weekly) {
+      const dow = new Date().getDay(); // Tuesday = 2
+      const sinceTue = (dow + 5) % 7;
+      const lastTue = addDaysKey(key, -sinceTue);
+      if (dailyFinished("tree", lastTue)) status = sinceTue === 0 ? "Played ✓" : "Played ✓ (Tue)";
+      else if (sinceTue === 0) status = "Not yet";
+      else status = "Next: " + fmtDate(nextTuesdayKey(key));
+    } else {
+      const play = getPlay(g.id, key);
+      const res = gameState(g.id).results[key];
+      if ((play && play.finished) || res) status = "Played ✓";
+      else if (play) status = "In progress";
+      else status = "Not yet";
+    }
+    return `<a class="heat-row" href="#/game/${g.id}">
+      <span class="heat-name">${g.icon} ${g.name}</span>
+      <span class="heat-streak"><span class="flame-ico" aria-hidden="true">🔥</span> ${streak}</span>
+      <span class="heat-mult">${mult}× points</span>
+      <span class="heat-status">${status}</span></a>`;
+  }).join("");
+  return `<div class="panel heat-panel"><h3 class="heat-title"><span class="flame-ico" aria-hidden="true">🔥</span> Heat Check</h3>
+    <p class="small" style="margin:0 0 8px">Your streak in each game multiplies the Ball Points it pays — +0.1× per day, up to 2.0×. Spend BP in the <a href="#/store" style="text-decoration:underline">Store</a>.</p>
+    ${rows}</div>`;
+}
+
 async function renderHome() {
   const key = todayKey();
+  checkAchievements();
   const cards = GAMES.map(g => {
     const st = gameState(g.id);
     const play = getPlay(g.id, key);
@@ -336,7 +704,7 @@ async function renderHome() {
     const tags = [`<span class="tag ${g.weekly ? "weekly" : "hot"}">${g.weekly ? "Tuesday feature" : "Daily"}</span>`];
     if (played) tags.push(`<span class="tag done">${played.won ? "Solved today ✓" : "Played today"}</span>`);
     else if (play) tags.push(`<span class="tag">In progress</span>`);
-    if (st.streak > 0) tags.push(`<span class="tag">🔥 ${st.streak}</span>`);
+    if (st.streak > 0) tags.push(`<span class="tag"><span class="flame-ico" aria-hidden="true">🔥</span> ${st.streak}</span>`);
     return `<button class="game-card" onclick="location.hash='#/game/${g.id}'">
       <span class="gc-icon">${g.icon}</span><h3>${g.name}</h3><p>${g.desc}</p>
       <span class="gc-meta">${tags.join("")}</span></button>`;
@@ -345,6 +713,8 @@ async function renderHome() {
     <p class="hero-date">${fmtDate(key)}</p>
     <h1 class="hero-title">Five games. Real numbers. No hiding.</h1>
     <p class="hero-sub">Every puzzle on CheckBall is built from genuine NBA data — real shot coordinates, real play-by-play, real award votes. The only thing missing is the answer. That's your job.</p>
+    ${toastHTML()}
+    ${heatCheckHTML(key)}
     <div class="game-grid">${cards}</div>
     <p class="small mt">New puzzles drop daily at midnight, your time. Past puzzles live in the <a href="#/archive" style="text-decoration:underline">Archive</a>.</p>`;
 }
@@ -362,6 +732,7 @@ async function renderGame(id, params) {
 
 function gameShell(g, date, archive, inner) {
   return `<a class="back-link" href="#/">← All games</a>
+    ${toastHTML()}
     <div class="panel">
       <div class="game-head"><h2>${g.icon} ${g.name}</h2>
       <p>${fmtDate(date)}${archive ? " · Archive puzzle" : ""}</p></div>
@@ -448,6 +819,7 @@ async function gameShotChart(date, archive) {
     const prior = legacyResult("shotchart", date);
     if (prior) { finished = true; won = prior.won; legacySummary = prior.summary; guesses = Array(won ? 3 : MAX).fill("·"); wrong = won ? 2 : MAX; }
   }
+  if (!finished) markOpened("shotchart", date);
   function save() { setPlay("shotchart", date, { guesses, wrong, bonus, finished, won, hintsUsed, revivesUsed, revivePending }); }
   function unlocked() { return Math.min(4, wrong + bonus); }
   /* Revive (site-wide system): each revive grants 2 extra guesses, max 2. */
@@ -493,14 +865,15 @@ async function gameShotChart(date, archive) {
       <p class="sub">${esc(pz.player)} · ${esc(pz.season)} ${esc(pz.team)} — ${pz.shots.length.toLocaleString()} real shot attempts.
       ${pz.stats && pz.stats.PTS ? `Averaged ${pz.stats.PTS} points that season.` : ""}</p>
       ${hintsUsed ? `<p class="sub">💡 Hints used: ${hintsUsed}</p>` : ""}
-      ${revivesUsed ? `<p class="sub">🔁 Revived ×${revivesUsed}</p>` : ""}</div>
+      ${revivesUsed ? `<p class="sub">🔁 Revived ×${revivesUsed}</p>` : ""}
+      ${bpLineHTML("shotchart", date)}</div>
       <div class="row-flex center" style="justify-content:center">
         <button class="btn" id="scShare">Share result</button>
         <a class="btn ghost" href="#/">All games</a></div>`;
   }
   function shareText() {
     if (legacySummary) return legacySummary;
-    return `${won ? `🎯 Got it in ${guesses.length}/${maxGuesses()} — hint level ${unlocked()}` : `🚫 No good today — hint level ${unlocked()} reached`} — ${"🟧".repeat(Math.max(0, maxGuesses() - guesses.length))}${"⬛".repeat(guesses.length)}${hintsLine(hintsUsed)}${revivedLine(revivesUsed)}`;
+    return `${won ? `🎯 Got it in ${guesses.length}/${maxGuesses()} — hint level ${unlocked()}` : `🚫 No good today — hint level ${unlocked()} reached`} — ${"🟧".repeat(Math.max(0, maxGuesses() - guesses.length))}${"⬛".repeat(guesses.length)}${hintsLine(hintsUsed)}${revivedLine(revivesUsed)}${bpShareLine("shotchart", date)}`;
   }
   /* Winning popup (Easy only): fires on the solve action only — never
      when reopening an already-finished puzzle. Big colour portrait for
@@ -532,7 +905,7 @@ async function gameShotChart(date, archive) {
        (+ feedback), THEN the hint-layer stack, then the hint wallet bar. */
     view.innerHTML = gameShell(g, date, archive, `
       ${scModeTabsHTML()}
-      <div class="court-wrap">${courtSVG(pz.shots, finished)}</div>
+      <div class="court-wrap sc-court">${courtSVG(pz.shots, finished)}</div>
       ${guessDots(guesses.length, maxGuesses(), won)}
       ${finished ? `
       <div class="hint-stack">${hintsHTML()}</div>
@@ -573,6 +946,9 @@ async function gameShotChart(date, archive) {
     finished = true; won = didWin;
     if (!archive) recordResult("shotchart", date, didWin, `Shot Chart: ${didWin ? "solved in " + guesses.length + "/6" : "missed"} (${pz.player}, ${pz.season})`);
     save();
+    /* BP: by guesses used on a solve (1→30 … 6→5; a revived solve
+       beyond 6 guesses pays the 5 floor before the revive halving). */
+    awardBP("shotchart", date, { base: didWin ? [30, 25, 20, 15, 10, 5][Math.min(guesses.length, 6) - 1] : 0, gateMin: 5, floorSecs: 8, revived: revivesUsed > 0 });
     render();
     if (didWin) showWinPopup();
   }
@@ -676,7 +1052,7 @@ function renderShotChartHard(date, archive, data, easyPz, uniqueNames) {
      AND its original heart-row size (maxLives, defaulting to 8 for
      pre-expansion saves) — no retroactive hearts. */
   let guesses = 0, lives = 10, maxLives = 10, refills = 0, hintsUsed = 0, silUsed = false;
-  let refillsAd = 0, refillsPrem = 0; // revive split: ad revive −10 pts, Premium free revive −5 pts
+  let refillsAd = 0, refillsPrem = 0, refillsCredit = 0; // revive split: ad revive −10 pts, Premium free revive −5 pts, BP-bought credit revive −10 pts (it replaces the ad revive)
   let locked = { name: null, conf: null, team: null, stat: null, era: null, year: null };
   let selName = "", selConf = null, selTeam = "", selStat = null, selEra = null, selYear = "";
   let finished = false, won = false, storedScore = null;
@@ -685,10 +1061,10 @@ function renderShotChartHard(date, archive, data, easyPz, uniqueNames) {
     guesses = play.guesses || 0; lives = play.lives != null ? play.lives : 10;
     maxLives = play.maxLives || 8;
     refills = play.refills || 0; hintsUsed = play.hintsUsed || 0; silUsed = !!play.silUsed;
-    refillsAd = play.refillsAd || 0; refillsPrem = play.refillsPrem || 0;
+    refillsAd = play.refillsAd || 0; refillsPrem = play.refillsPrem || 0; refillsCredit = play.refillsCredit || 0;
     /* Plays saved before the split existed only stored the total: count
        those as ad revives (the conservative reading). */
-    if (refills && !refillsAd && !refillsPrem) refillsAd = refills;
+    if (refills && !refillsAd && !refillsPrem && !refillsCredit) refillsAd = refills;
     /* Old entries have no conf/team locks: they default to unlocked. */
     locked = Object.assign({ name: null, conf: null, team: null, stat: null, era: null, year: null }, play.locked || {});
     selName = play.selName || ""; selConf = play.selConf || null; selTeam = play.selTeam || "";
@@ -700,8 +1076,17 @@ function renderShotChartHard(date, archive, data, easyPz, uniqueNames) {
     if (finished && typeof play.score === "number") storedScore = play.score;
   }
   let adPhase = null; // null | "playing" | "claim" (in-memory; ads are simulated)
+  if (!finished) markOpened("shotchart-hard", date);
   function save() {
-    setPlay("shotchart-hard", date, { guesses, lives, maxLives, refills, refillsAd, refillsPrem, hintsUsed, silUsed, locked, selName, selConf, selTeam, selStat, selEra, selYear, finished, won, score: totalScore() });
+    setPlay("shotchart-hard", date, { guesses, lives, maxLives, refills, refillsAd, refillsPrem, refillsCredit, hintsUsed, silUsed, locked, selName, selConf, selTeam, selStat, selEra, selYear, finished, won, score: totalScore() });
+  }
+  /* BP: Hard pays its final score (win or lose — locked boxes keep
+     their points), halved if any revive was used. Its streak
+     multiplier is the Shot Chart streak (Easy owns the streak; Hard
+     is the same game's bonus mode). */
+  function doAward() {
+    const sc = totalScore();
+    awardBP("shotchart-hard", date, { base: sc, gateMin: Math.floor(sc / 4), floorSecs: 20, revived: refills > 0, streakId: "shotchart" });
   }
   function breakdown() {
     return SC_BOX_ORDER.map(box => ({ box, label: SC_BOX_LABELS[box], lockGuess: locked[box], pts: scBoxPoints(box, locked[box]) }));
@@ -709,11 +1094,12 @@ function renderShotChartHard(date, archive, data, easyPz, uniqueNames) {
   function rawScore() { return breakdown().reduce((a, b) => a + b.pts, 0); }
   /* Revive cost: 10 pts per ad revive, 5 pts per Premium free revive;
      total score floors at 0. */
-  function reviveDeduction() { return 10 * refillsAd + 5 * refillsPrem; }
+  function reviveDeduction() { return 10 * refillsAd + 5 * refillsPrem + 10 * refillsCredit; }
   function reviveSplitText() {
     const parts = [];
     if (refillsAd) parts.push(`${refillsAd} ad revive${refillsAd > 1 ? "s" : ""} −${10 * refillsAd}`);
     if (refillsPrem) parts.push(`${refillsPrem} premium revive${refillsPrem > 1 ? "s" : ""} −${5 * refillsPrem}`);
+    if (refillsCredit) parts.push(`${refillsCredit} credit revive${refillsCredit > 1 ? "s" : ""} −${10 * refillsCredit}`);
     return parts.join(", ");
   }
   function totalScore() {
@@ -776,14 +1162,15 @@ function renderShotChartHard(date, archive, data, easyPz, uniqueNames) {
     const rows = breakdown().map(b => `<div class="hint-row"><span class="hint-k">${esc(b.label)}</span><span>${b.lockGuess ? `Locked on guess ${b.lockGuess}` : "Not locked"} — <b>${b.pts} pts</b></span></div>`).join("");
     return `<div class="result-hero"><p class="big">${won ? "🎯 Solved!" : "🚫 Out of lives"} — ${totalScore()} / 100</p>
       <p class="sub">${esc(pz.player)} · ${esc(pz.season)} ${esc(pz.team)} — ${trueLine.PTS} PTS · ${trueLine.TRB} REB · ${trueLine.AST} AST · ${trueEra}</p>
-      <p class="sub">Lives left: ${lives} · Revives used: ${refills}${hintsUsed ? ` · 💡 Hints used: ${hintsUsed}` : ""}</p></div>
+      <p class="sub">Lives left: ${lives} · Revives used: ${refills}${hintsUsed ? ` · 💡 Hints used: ${hintsUsed}` : ""}</p>
+      ${bpLineHTML("shotchart-hard", date)}</div>
       <div class="hint-stack">${rows}${refills ? `<div class="hint-row"><span class="hint-k">Revives</span><span>−${reviveDeduction()} pts (${reviveSplitText()})</span></div>` : ""}</div>
       <div class="row-flex center" style="justify-content:center">
         <button class="btn" id="scHardShare">Share result</button>
         <a class="btn ghost" href="#/">All games</a></div>`;
   }
   function shareText() {
-    return `${won ? "🎯" : "🚫"} Shot Chart Hard: ${totalScore()}/100 · Lives left: ${lives}${refills ? ` · Refills: ${refills}` : ""}${hintsLine(hintsUsed)}`;
+    return `${won ? "🎯" : "🚫"} Shot Chart Hard: ${totalScore()}/100 · Lives left: ${lives}${refills ? ` · Refills: ${refills}` : ""}${hintsLine(hintsUsed)}${bpShareLine("shotchart-hard", date)}`;
   }
   function refillHTML() {
     /* The Hard revive IS the site-wide revive prompt: refill to 4 ❤️,
@@ -797,7 +1184,7 @@ function renderShotChartHard(date, archive, data, easyPz, uniqueNames) {
     view.innerHTML = gameShell(g, date, archive, `
       ${scModeTabsHTML()}
       <p class="small">Hard mode: a different player's chart. Lock the <b>Player Name</b>, <b>Conference</b>, <b>Team</b>, <b>Stat Line</b> and <b>Era</b> boxes to solve it — the <b>Exact Year</b> is a bonus. Every guess that doesn't finish the job costs a heart.</p>
-      <div class="court-wrap">${courtSVG(pz.shots, finished)}</div>
+      <div class="court-wrap sc-court">${courtSVG(pz.shots, finished)}</div>
       ${heartsHTML(animIdx != null ? animIdx : -1)}
       ${silUsed ? `<div class="hint-row" style="margin:10px 0"><span class="hint-k">Silhouette</span><span>${pz.silhouette ? `<img src="${esc(ssrc(pz.silhouette))}" alt="Player silhouette" style="height:170px">` : `No era portrait on file — he did this for the ${esc(pz.team)}.`}</span></div>` : ""}
       ${finished ? resultHTML() : `
@@ -843,8 +1230,8 @@ function renderShotChartHard(date, archive, data, easyPz, uniqueNames) {
     });
     if (!finished && lives <= 0 && refills < 2) wireRevivePrompt("scHard", "shotchart-hard", date,
       () => adPhase, v => { adPhase = v; }, () => render(),
-      kind => { if (refills >= 2) return; if (kind === "premium") refillsPrem++; else refillsAd++; refills = refillsAd + refillsPrem; lives = 4; save(); render(`Revived — refilled to 4 ❤️ (−${kind === "premium" ? 5 : 10} pts). Keep going.`, "good"); },
-      () => { finished = true; won = false; save(); render(); });
+      kind => { if (refills >= 2) return; if (kind === "premium") refillsPrem++; else if (kind === "credit") refillsCredit++; else refillsAd++; refills = refillsAd + refillsPrem + refillsCredit; lives = 4; save(); render(`Revived — refilled to 4 ❤️ (−${kind === "premium" ? 5 : 10} pts). Keep going.`, "good"); },
+      () => { finished = true; won = false; save(); doAward(); render(); });
     const gb = $("#scHardGuess");
     if (gb) gb.addEventListener("click", submitGuess);
   }
@@ -867,6 +1254,7 @@ function renderShotChartHard(date, archive, data, easyPz, uniqueNames) {
     guesses = thisGuess;
     if (locked.name && locked.conf && locked.team && locked.stat && locked.era) {
       finished = true; won = true; save();
+      doAward();
       render();
       return;
     }
@@ -874,6 +1262,7 @@ function renderShotChartHard(date, archive, data, easyPz, uniqueNames) {
     const lostIdx = lives; // the heart that just emptied (0-based)
     if (lives <= 0 && refills >= 2) {
       finished = true; won = false; save();
+      doAward();
       render();
       return;
     }
@@ -925,6 +1314,7 @@ async function gameTwin(date, archive) {
     const prior = legacyResult("twin", date);
     if (prior) { done = true; won = prior.won; outcomeText = prior.summary; }
   }
+  if (!done) markOpened("twin", date);
   function save() { setPlay("twin", date, { mode, finished: done, won, outcomeText, hintsUsed, pickedCand, pickedIdx, elim, hardHints, revivesUsed, revivePending, wrongPick }); }
 
   function playerCard(p, label) {
@@ -949,6 +1339,10 @@ async function gameTwin(date, archive) {
       : `You picked ${esc(picked.name)} (${c.sim.toFixed(1)}% match) — close, but not the twin.`;
     if (!archive) recordResult("twin", date, correct, `Stat Twin (${rotation}): ${correct ? "found" : "missed"} ${twin.name} ${twin.season} — ${pz.trueSim.toFixed(1)}%`);
     save();
+    /* BP (MC): a correct pick pays 20, minus 5 for each wrong pick
+       made before it (the revived first pick counts), minimum 5. */
+    const wrongBefore = (wrongPick != null && wrongPick !== c.idx) ? 1 : 0;
+    awardBP("twin", date, { base: correct ? Math.max(5, 20 - 5 * wrongBefore) : 0, gateMin: 5, floorSecs: 5, revived: revivesUsed > 0 });
     render();
   }
   /* "Why they're twins" — end-of-game breakdown (result view only, so it
@@ -1002,7 +1396,8 @@ async function gameTwin(date, archive) {
       body += `<div class="result-hero"><p class="big">👥 The twin: ${esc(twin.name)}</p>
         <p class="sub">${esc(anchor.name)} (${esc(anchor.season)}) ↔ ${esc(twin.name)} (${esc(twin.season)}, ${esc(twin.team)}) — similarity <b>${pz.trueSim.toFixed(1)}%</b> by our model.<br>${outcomeText}</p>
         ${hintsUsed ? `<p class="sub">💡 Hints used: ${hintsUsed}</p>` : ""}
-        ${revivesUsed ? `<p class="sub">🔁 Revived ×${revivesUsed}</p>` : ""}</div>
+        ${revivesUsed ? `<p class="sub">🔁 Revived ×${revivesUsed}</p>` : ""}
+        ${bpLineHTML("twin", date)}</div>
         <div class="row-flex" style="justify-content:center"><button class="btn" id="twShare">Share result</button><a class="btn ghost" href="#/">All games</a></div>
         ${breakdownHTML()}
         <p class="small mt">Method: each season is converted to percentile ranks (scoring, rebounding, playmaking, defence, efficiency, minutes) against its own league, then compared — so pace and three-point inflation across eras don't decide the match. Scores are ours, computed from Basketball-Reference season stats.</p>`;
@@ -1040,7 +1435,7 @@ async function gameTwin(date, archive) {
     $("#tabMc").addEventListener("click", () => { mode = "mc"; save(); render(); });
     $("#tabHard").addEventListener("click", () => { mode = "hard"; save(); render(); });
     if (done) {
-      $("#twShare").addEventListener("click", () => showModal(`<h3 style="margin-top:0">Share</h3>` + shareBlock("Stat Twin", date, outcomeText + hintsLine(hintsUsed) + revivedLine(revivesUsed))));
+      $("#twShare").addEventListener("click", () => showModal(`<h3 style="margin-top:0">Share</h3>` + shareBlock("Stat Twin", date, outcomeText + hintsLine(hintsUsed) + revivedLine(revivesUsed) + bpShareLine("twin", date))));
       return;
     }
     if (revivePending) {
@@ -1090,6 +1485,12 @@ async function gameTwin(date, archive) {
           : `Your pick ${esc(pick.name)} (${esc(pick.season)}) scores ${simPick.toFixed(1)}% — worth ${pts}/100 against the true twin's ${pz.trueSim.toFixed(1)}%.`;
         if (!archive) recordResult("twin", date, pts >= 90, `Stat Twin hard (${rotation}): scored ${pts}/100 (twin: ${twin.name} ${twin.season})`);
         save();
+        /* BP (Twin Hard — our rule, see BUILD_LOG): picking the twin
+           itself, or any pick at least as similar as the twin, pays
+           30. Otherwise a near-miss pays floor(pickSim / 4), capped
+           at 20 — so a 60%-similar pick earns 15, a coin-flip pick
+           earns single digits. No revive exists in this mode. */
+        awardBP("twin", date, { base: (i === pz.twin || simPick >= pz.trueSim) ? 30 : Math.min(20, Math.floor(simPick / 4)), gateMin: 0, floorSecs: 8, revived: false });
         render();
       }
       if (search) search.addEventListener("click", () => openPicker({
@@ -1161,7 +1562,13 @@ async function gameThatGame(date, archive) {
     const prior = legacyResult("thatgame", date);
     if (prior) { finished = true; won = prior.won; legacySummary = prior.summary; guesses = won ? [pz.id] : Array(MAX).fill("·"); }
   }
+  if (!finished) markOpened("thatgame", date);
   function save() { setPlay("thatgame", date, { guesses, feedbacks, finished, won, facts, hintsUsed, revivesUsed, revivePending }); }
+  /* BP: a solve pays by guesses used (1→30, 2→24, 3→18, 4→12, 5→8,
+     6+→5 — the extra rungs only exist via revives, which then halve). */
+  function doAward() {
+    awardBP("thatgame", date, { base: won ? [30, 24, 18, 12, 8, 5][Math.min(guesses.length, 6) - 1] : 0, gateMin: 5, floorSecs: 10, revived: revivesUsed > 0 });
+  }
   /* Revive: +1 extra guess per revive, max 2 revives. */
   function maxGuesses() { return MAX + revivesUsed; }
   const winTeam = pz.finalHome > pz.finalAway ? pz.home : pz.away;
@@ -1280,7 +1687,7 @@ async function gameThatGame(date, archive) {
   }
   function shareText() {
     if (legacySummary) return legacySummary;
-    return `${won ? "📈 Got it in " + guesses.length + "/" + maxGuesses() : "📉 Missed it"} — ${pz.label}${hintsLine(hintsUsed)}${revivedLine(revivesUsed)}`;
+    return `${won ? "📈 Got it in " + guesses.length + "/" + maxGuesses() : "📉 Missed it"} — ${pz.label}${hintsLine(hintsUsed)}${revivedLine(revivesUsed)}${bpShareLine("thatgame", date)}`;
   }
   function render(msg, cls) {
     view.innerHTML = gameShell(g, date, archive, `
@@ -1301,7 +1708,8 @@ async function gameThatGame(date, archive) {
       <div class="result-hero"><p class="big">${won ? "📈 Called it!" : "📉 It was…"}</p>
       <p class="sub"><b>${esc(pz.label)}</b><br>Final: ${esc(pz.away)} ${pz.finalAway} @ ${esc(pz.home)} ${pz.finalHome}. ${esc(pz.stakes)}</p>
       ${hintsUsed ? `<p class="sub">💡 Hints used: ${hintsUsed}</p>` : ""}
-      ${revivesUsed ? `<p class="sub">🔁 Revived ×${revivesUsed}</p>` : ""}</div>
+      ${revivesUsed ? `<p class="sub">🔁 Revived ×${revivesUsed}</p>` : ""}
+      ${bpLineHTML("thatgame", date)}</div>
       <div class="row-flex" style="justify-content:center"><button class="btn" id="tgShare">Share result</button><a class="btn ghost" href="#/">All games</a></div>`
       : revivePending ? `
       ${revivePromptHTML("tg", "thatgame", date, adPhase, "Revive and get <b>1 extra guess</b> at naming this game. The answer stays hidden unless you give up.")}
@@ -1313,7 +1721,7 @@ async function gameThatGame(date, archive) {
     if (revivePending && !finished) wireRevivePrompt("tg", "thatgame", date,
       () => adPhase, v => { adPhase = v; }, () => render(),
       () => { revivesUsed++; revivePending = false; save(); render("Revived — one extra guess.", "good"); },
-      () => { revivePending = false; finished = true; won = false; if (!archive) recordResult("thatgame", date, false, `Name That Game: missed (${pz.label})`); save(); render(); });
+      () => { revivePending = false; finished = true; won = false; if (!archive) recordResult("thatgame", date, false, `Name That Game: missed (${pz.label})`); save(); doAward(); render(); });
     if (finished) {
       $("#tgShare").addEventListener("click", () => showModal(`<h3 style="margin-top:0">Share</h3>` + shareBlock("Name That Game", date, shareText())));
       return;
@@ -1349,6 +1757,7 @@ async function gameThatGame(date, archive) {
       }
       if (finished && !archive) recordResult("thatgame", date, won, `Name That Game: ${won ? "got it in " + guesses.length + "/" + maxGuesses() : "missed"} (${pz.label})`);
       save();
+      if (finished) doAward();
       render(finished ? "" : fb, "bad");
     }
   }
@@ -1396,7 +1805,15 @@ async function gameRunnerUp(date, archive) {
       won3 = /, 3rd ✓/.test(prior.summary);
     }
   }
+  if (stage !== 2) markOpened("runnerup", date);
   function save() { setPlay("runnerup", date, { stage, won2, won3, pick2, pick3, elim2, elim3, hintsUsed, revivesUsed, revivePending, revStageUsed, wrongPick, finished: stage === 2, won: won2 }); }
+  /* BP: per stage — 2nd place correct pays 15, the bonus 3rd place
+     pays +10 (perfect run = 25). Failing stage 1 pays 0. A speed-gated
+     run pays 0 outright (gateMin 0): the stage prizes only pay for a
+     legitimately paced run. */
+  function finishAward() {
+    awardBP("runnerup", date, { base: (won2 ? 15 : 0) + (won3 ? 10 : 0), gateMin: 0, floorSecs: 6, revived: revivesUsed > 0 });
+  }
   const opts2 = seededShuffle([pz.second, pz.third, pz.field[3], pz.field[4]].filter(Boolean), date + "ru2");
   const opts3 = seededShuffle(pz.field.slice(2, 5), date + "ru3");
   function optBtn(o, elim, sub) {
@@ -1415,6 +1832,7 @@ async function gameRunnerUp(date, archive) {
       if (!archive) recordResult("runnerup", date, won2, `Runner-Up ${pz.season} ${pz.award}: 2nd ${won2 ? "✓" : "✗"}${won3 ? ", 3rd ✓" : ""}`);
     }
     save();
+    if (stage === 2) finishAward();
     render();
   }
   function pickStage(player) {
@@ -1428,6 +1846,7 @@ async function gameRunnerUp(date, archive) {
       }
       wrongPick = null;
       save();
+      if (stage === 2) finishAward();
       render();
       return;
     }
@@ -1471,7 +1890,8 @@ async function gameRunnerUp(date, archive) {
         <div class="result-hero"><p class="big">${won2 ? "🥈 Runner-Up found" : "🥈 Not this time"}</p>
         <p class="sub">${esc(pz.season)} ${esc(pz.award)}: 1. ${esc(pz.winner.player)} · 2. ${esc(pz.second.player)} · 3. ${esc(pz.third.player)}</p>
         ${hintsUsed ? `<p class="sub">💡 Hints used: ${hintsUsed}</p>` : ""}
-        ${revivesUsed ? `<p class="sub">🔁 Revived ×${revivesUsed}</p>` : ""}</div>
+        ${revivesUsed ? `<p class="sub">🔁 Revived ×${revivesUsed}</p>` : ""}
+        ${bpLineHTML("runnerup", date)}</div>
         <div class="row-flex" style="justify-content:center"><button class="btn" id="ruShare">Share result</button><a class="btn ghost" href="#/">All games</a></div>`;
       }
     }
@@ -1501,7 +1921,7 @@ async function gameRunnerUp(date, archive) {
       if (b.disabled) return;
       pickStage(b.dataset.p);
     }));
-    else { const sh = $("#ruShare"); if (sh) sh.addEventListener("click", () => showModal(`<h3 style="margin-top:0">Share</h3>` + shareBlock("Runner-Up", date, `🥈 ${pz.season} ${pz.award} — 2nd: ${won2 ? "✓" : "✗"} · 3rd: ${won3 ? "✓" : "✗"}${hintsLine(hintsUsed)}${revivedLine(revivesUsed)}`))); }
+    else { const sh = $("#ruShare"); if (sh) sh.addEventListener("click", () => showModal(`<h3 style="margin-top:0">Share</h3>` + shareBlock("Runner-Up", date, `🥈 ${pz.season} ${pz.award} — 2nd: ${won2 ? "✓" : "✗"} · 3rd: ${won3 ? "✓" : "✗"}${hintsLine(hintsUsed)}${revivedLine(revivesUsed)}${bpShareLine("runnerup", date)}`))); }
   }
   render();
 }
@@ -1563,7 +1983,14 @@ async function gameTree(date, archive) {
       score = m ? Number(m[1]) : 0;
     }
   }
+  if (!checked) markOpened("tree", date);
   function save() { setPlay("tree", date, { sel, checked, score, hinted, hintsUsed, revivesUsed, revivePending, treeRevived, finished: checked, won: checked && score === totalBlanks }); }
+  /* BP: the tree has NO 0–100 score — it counts correct links
+     (score of totalBlanks). So: a fully-correct tree pays 25, at
+     least half the blanks right pays 10, anything less pays 0. */
+  function finishAward() {
+    awardBP("tree", date, { base: score === totalBlanks ? 25 : (score * 2 >= totalBlanks ? 10 : 0), gateMin: 0, floorSecs: 15, revived: revivesUsed > 0 });
+  }
   function render() {
     blanks = totalBlanks;
     const hide = checked ? [] : tree.nodes.filter(n => n.type === "blank").map(n => n.answer);
@@ -1607,14 +2034,15 @@ async function gameTree(date, archive) {
     else body += `<div class="result-hero"><p class="big">🌳 ${score}/${blanks} links right</p>
       <p class="sub">${esc(data.note)}</p>
       ${hintsUsed ? `<p class="sub">💡 Hints used: ${hintsUsed}</p>` : ""}
-      ${revivesUsed ? `<p class="sub">🔁 Revived ×${revivesUsed}</p>` : ""}</div>
+      ${revivesUsed ? `<p class="sub">🔁 Revived ×${revivesUsed}</p>` : ""}
+      ${bpLineHTML("tree", date)}</div>
       <div class="row-flex" style="justify-content:center"><button class="btn" id="trShare">Share result</button><a class="btn ghost" href="#/">All games</a></div>`;
     view.innerHTML = gameShell(g, date, archive, body);
     if (revivePending) {
       wireRevivePrompt("tree", "tree", date,
         () => adPhase, v => { adPhase = v; }, () => render(),
         () => { treeRevived = true; revivesUsed++; revivePending = false; save(); render(); },
-        () => { revivePending = false; checked = true; if (!archive && isTuesday) recordResult("tree", date, score === totalBlanks, `Trade Tree "${tree.title}": ${score}/${totalBlanks} links`); save(); render(); });
+        () => { revivePending = false; checked = true; if (!archive && isTuesday) recordResult("tree", date, score === totalBlanks, `Trade Tree "${tree.title}": ${score}/${totalBlanks} links`); save(); finishAward(); render(); });
       return;
     }
     $$(".blank-select").forEach(btn => btn.addEventListener("click", () => {
@@ -1648,13 +2076,155 @@ async function gameTree(date, archive) {
       checked = true;
       if (!archive && isTuesday) recordResult("tree", date, score === blanks, `Trade Tree "${tree.title}": ${score}/${blanks} links`);
       save();
+      finishAward();
       render();
     });
     const sh = $("#trShare");
     if (sh) sh.addEventListener("click", () => showModal(`<h3 style="margin-top:0">Share</h3>` + shareBlock("Trade Tree", date,
-      legacySummary || `🌳 "${tree.title}" — ${score}/${blanks} links right${hintsLine(hintsUsed)}${revivedLine(revivesUsed)}`)));
+      legacySummary || `🌳 "${tree.title}" — ${score}/${blanks} links right${hintsLine(hintsUsed)}${revivedLine(revivesUsed)}${bpShareLine("tree", date)}`)));
   }
   render();
+}
+
+/* ================= STORE & PREMIUM (Phase 1) =================
+   Perks apply through the EXISTING systems: bought hints land in the
+   wallet's purchased counter, revive credits are consumed by the
+   shared revive prompt, streak freezes are consumed inside
+   recordResult, and the archive pass is read by the archive gate.
+   No real money anywhere — points packs and Premium itself are
+   displayed as "Coming at launch" (disabled). */
+const PERK_DEFS = [
+  { id: "hint", name: "Extra Hint", price: 40, icon: "💡", desc: "One extra hint in your wallet, on top of the refill cap. Refills never take it away.",
+    owned: () => { const c = currentWallet(); return c.purchased; }, ownedLabel: n => `${n} in wallet`,
+    canBuy: () => true, buy: () => { const c = currentWallet(); c.w.purchased += 1; localStorage.setItem(WKEY, JSON.stringify(c.w)); mirrorWrite(); renderHintPill(); } },
+  { id: "revive", name: "Extra Revive", price: 60, icon: "🎟", desc: "A revive credit: on your next revive prompt it applies instantly — no simulated ad. Counts toward the usual per-game revive caps.",
+    owned: () => reviveCreditCount(), ownedLabel: n => `${n} held`,
+    canBuy: () => true, buy: () => { const bp = loadBP(); bp.perks.reviveCredits += 1; saveBP(bp); } },
+  { id: "freeze", name: "Streak Freeze", price: 100, icon: "❄️", desc: "Auto-consumed when you'd miss a day: your streak (2+) in that game survives the missed day. One freeze per missed day, per game. Max 2 held.",
+    owned: () => loadBP().perks.freezes, ownedLabel: n => `${n} held`,
+    canBuy: () => loadBP().perks.freezes < 2, buy: () => { const bp = loadBP(); bp.perks.freezes += 1; saveBP(bp); } },
+  { id: "archive", name: "Archive Day Pass", price: 80, icon: "🗂", desc: "Unlocks the full archive — every past puzzle — for the rest of today, no Premium needed.",
+    owned: () => hasArchivePass() ? 1 : 0, ownedLabel: () => hasArchivePass() ? "Active today" : "Not active",
+    canBuy: () => !hasArchivePass(), buy: () => { const bp = loadBP(); bp.perks.archivePassDate = todayKey(); saveBP(bp); } },
+];
+function storeBuyBtn(label, price, balance, extraDisabled) {
+  const afford = balance >= price;
+  const disabled = !afford || extraDisabled;
+  const note = !afford ? `Need ${price - balance} more BP` : "";
+  return `<button type="button" class="btn" ${disabled ? "disabled" : ""}>${label} — ${price} BP</button>${note ? `<span class="small">${note}</span>` : ""}`;
+}
+function renderStore() {
+  checkAchievements();
+  const bp = loadBP();
+  const bal = bp.balance;
+  const perkRows = PERK_DEFS.map(p => {
+    const owned = p.owned();
+    return `<div class="store-item">
+      <div class="store-main"><span class="store-icon">${p.icon}</span>
+        <div><div class="store-name">${p.name}</div><div class="small">${p.desc}</div>
+        <div class="small">Owned: <b>${p.ownedLabel(owned)}</b></div></div></div>
+      <div class="store-buy" data-perk="${p.id}">${storeBuyBtn("Buy", p.price, bal, !p.canBuy())}</div></div>`;
+  }).join("");
+  const cosRows = COSMETICS.map(c => {
+    const owned = bp.cosmetics.owned.includes(c.id);
+    const equipped = bp.cosmetics.equipped[c.cat] === c.key;
+    const avail = seasonalAvailable(c);
+    let action;
+    if (!owned) action = `<span data-cos="${c.id}">${storeBuyBtn("Buy", c.price, bal, !avail)}</span>${!avail ? `<span class="small">Out of season</span>` : ""}`;
+    else if (equipped) action = `<button type="button" class="btn ghost" data-unequip="${c.cat}">Equipped ✓ — unequip</button>`;
+    else action = `<button type="button" class="btn" data-equip="${c.id}">Equip</button>`;
+    return `<div class="store-item">
+      <div class="store-main"><span class="store-icon">${c.cat === "theme" ? "🎨" : c.cat === "share" ? "🃏" : c.cat === "flame" ? "🔥" : "🧊"}</span>
+        <div><div class="store-name">${esc(c.name)} <span class="tag">${esc(c.kind)}</span></div><div class="small">${esc(c.desc)}</div>
+        <div class="small">${owned ? "Owned" : c.price + " BP"}</div></div></div>
+      <div class="store-buy">${action}</div></div>`;
+  }).join("");
+  const achRows = ACHIEVEMENTS.map(a => {
+    const un = bp.achievements[a.id];
+    return `<div class="store-item"><div class="store-main"><span class="store-icon">${un ? "🏆" : "🔒"}</span>
+      <div><div class="store-name">${esc(a.name)} — +${a.bp} BP</div><div class="small">${esc(a.desc)}</div>
+      <div class="small">${un ? "Unlocked ✓" : "Progress: " + esc(a.prog())}</div></div></div></div>`;
+  }).join("");
+  view.innerHTML = `<a class="back-link" href="#/">← All games</a>
+    ${toastHTML()}
+    <div class="panel">
+      <div class="game-head"><h2>🛒 Store</h2>
+      <p>Your balance: <b>🪙 ${bal} BP</b> · Lifetime earned: ${bp.totalEarned} BP. Points are earned by finishing puzzles — streaks multiply them (see Heat Check on the home page). BP never buys anything with real-world value.</p></div>
+      <h3 class="store-h">Perks</h3>
+      ${perkRows}
+      <h3 class="store-h">Cosmetics</h3>
+      ${cosRows}
+      <h3 class="store-h">Coming at launch</h3>
+      <div class="store-item"><div class="store-main"><span class="store-icon">💳</span>
+        <div><div class="store-name">Points packs</div><div class="small">500 BP $2.99 · 1,200 BP $5.99 · 3,000 BP $11.99 (USD) — real-money packs switch on at launch, with accounts.</div></div></div>
+        <div class="store-buy"><button type="button" class="btn" disabled>Coming at launch</button></div></div>
+      <div class="store-item"><div class="store-main"><span class="store-icon">⭐</span>
+        <div><div class="store-name">CheckBall Premium</div><div class="small">US$4.99/mo or US$29.99/yr — or 3,000 BP for 30 days once accounts land. <a href="#/premium" style="text-decoration:underline">See what Premium includes</a>.</div></div></div>
+        <div class="store-buy"><button type="button" class="btn" disabled>Coming at launch</button></div></div>
+      <h3 class="store-h">Achievements</h3>
+      ${achRows}
+    </div>`;
+  $$("[data-perk]").forEach(wrap => {
+    const btn = wrap.querySelector("button");
+    if (btn) btn.addEventListener("click", () => {
+      const def = PERK_DEFS.find(p => p.id === wrap.dataset.perk);
+      const cur = loadBP();
+      if (!def || cur.balance < def.price || !def.canBuy()) return;
+      cur.balance -= def.price;
+      saveBP(cur);
+      def.buy();
+      renderBPPill();
+      renderStore();
+    });
+  });
+  $$("[data-cos]").forEach(wrap => {
+    const btn = wrap.querySelector("button");
+    if (btn) btn.addEventListener("click", () => {
+      const item = COSMETICS.find(c => c.id === wrap.dataset.cos);
+      const cur = loadBP();
+      if (!item || cur.balance < item.price || cur.cosmetics.owned.includes(item.id) || !seasonalAvailable(item)) return;
+      cur.balance -= item.price;
+      cur.cosmetics.owned.push(item.id);
+      saveBP(cur);
+      renderBPPill();
+      renderStore();
+    });
+  });
+  $$("[data-equip]").forEach(btn => btn.addEventListener("click", () => {
+    const item = COSMETICS.find(c => c.id === btn.dataset.equip);
+    const cur = loadBP();
+    if (!item || !cur.cosmetics.owned.includes(item.id)) return;
+    cur.cosmetics.equipped[item.cat] = item.key;
+    saveBP(cur);
+    applyCosmetics();
+    renderStore();
+  }));
+  $$("[data-unequip]").forEach(btn => btn.addEventListener("click", () => {
+    const cur = loadBP();
+    cur.cosmetics.equipped[btn.dataset.unequip] = null;
+    saveBP(cur);
+    applyCosmetics();
+    renderStore();
+  }));
+}
+
+function renderPremium() {
+  view.innerHTML = `<a class="back-link" href="#/">← All games</a>
+  <div class="panel"><h2 style="margin-top:0">⭐ CheckBall Premium</h2>
+  <p class="small">Premium switches on at launch, with accounts and payments. Until then this page is the full menu — and during this local preview you can simulate Premium by adding <b>?premium=1</b> to the URL.</p>
+  <div class="hint-stack">
+    <div class="hint-row"><span class="hint-k">No ads</span><span>An ad-free site at launch.</span></div>
+    <div class="hint-row"><span class="hint-k">Hints</span><span>3 fresh hints <b>every day</b> (free players: 3, refilled every two weeks).</span></div>
+    <div class="hint-row"><span class="hint-k">Revives</span><span>One <b>free instant revive per game per day</b> — and in Shot Chart Hard it costs 5 points off your score instead of 10.</span></div>
+    <div class="hint-row"><span class="hint-k">Points</span><span><b>+50% Ball Points</b> on everything you earn (cash Premium only — points-redeemed Premium doesn't include the boost).</span></div>
+    <div class="hint-row"><span class="hint-k">Archive</span><span>The full back catalogue — every past puzzle, every game.</span></div>
+    <div class="hint-row"><span class="hint-k">Freeze</span><span>One Streak Freeze included every month.</span></div>
+    <div class="hint-row"><span class="hint-k">Badge</span><span>A Premium badge and exclusive cosmetics, including on your share cards.</span></div>
+    <div class="hint-row"><span class="hint-k">Stats</span><span>A personal stats page — best scores, history, records.</span></div>
+  </div>
+  <p class="small"><b>US$4.99/month</b> or <b>US$29.99/year</b>. Or redeem <b>3,000 BP</b> for 30 days (once per 90 days, no points boost on redeemed months) once accounts land.</p>
+  <div class="row-flex"><button type="button" class="btn" disabled>Coming at launch</button>
+  <a class="btn ghost" href="#/store">Earn BP in the Store</a></div></div>`;
 }
 
 /* ================= ARCHIVE & ABOUT ================= */
@@ -1666,7 +2236,7 @@ async function renderArchive(gameId) {
   if (gameId) {
     const g = GAMES.find(x => x.id === gameId);
     const st = gameState(gameId);
-    const prem = isPremium();
+    const prem = isPremium() || hasArchivePass();
     let rows = "";
     for (let back = 0; back < 14; back++) {
       const d = new Date(); d.setDate(d.getDate() - back);
@@ -1707,8 +2277,10 @@ function renderAbout() {
   <p class="small"><b>Portraits</b> — Shot Chart portraits are official NBA media-day headshots, used only when verified to match the puzzle's season and team; if we can't verify the era, that puzzle ships without a face rather than with the wrong one. Faces in multiple-choice options are identity headshots (for current players, their current NBA headshot) — there the face may be from another season, but never another player.</p>
   <p class="small"><b>💡 Hints &amp; one attempt</b> — every puzzle is one attempt: finish it and it stays finished, leave mid-game and you resume where you left off. Hints are shared across all games — free players get 3 hints, refilled back to 3 every two weeks; Premium members get 3 fresh hints every day. Using a hint is noted on your result.</p>
   <p class="small"><b>🔁 Revives</b> — lose a game and you're offered a revive before the answer is revealed: watch an ad (simulated in this preview) to keep playing. Premium members get one free revive per game per day, no ad. What a revive grants depends on the game — extra guesses in Shot Chart Easy and Name That Game, one extra pick in Stat Twin and Runner-Up, a heart refill in Shot Chart Hard (where each revive also costs points: 10 for an ad revive, 5 for a Premium free one), one extra check in Trade Tree. Revives are noted on your result.</p>
+  <p class="small"><b>🪙 Ball Points (BP)</b> — finishing a puzzle earns BP: better play pays more, each game's streak multiplies its payout (Heat Check on the home page shows your current multipliers), and any run finished after a revive earns at half rate. Implausibly fast finishes earn the minimum — points reward playing, not replaying. BP is spent in the <a href="#/store" style="text-decoration:underline">Store</a> on hints, revives, streak freezes, archive passes and cosmetics. It never converts to money or anything with real-world value.</p>
   <div class="yt-box"><div><b>Watch NBAnalytics on YouTube</b><span>The NBA analytics channel behind CheckBall — new videos and Shorts every week.</span></div><a class="btn yt-btn" href="https://www.youtube.com/@NBAnalytics23" target="_blank" rel="noopener">▶ @NBAnalytics23</a></div>
   <p class="small">CheckBall is a fan project. Not affiliated with the NBA.</p></div>`;
 }
 
+idbMirrorRestore();
 route();
