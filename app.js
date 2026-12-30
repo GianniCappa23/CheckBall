@@ -71,7 +71,12 @@ function saveState(s) { localStorage.setItem(SKEY, JSON.stringify(s)); mirrorWri
 function gameState(id) {
   const s = loadState();
   if (!s.games[id]) s.games[id] = { streak: 0, lastWinDate: null, results: {} };
-  return s.games[id];
+  /* Normalise partial entries (older saves, hand-seeded state): a game
+     entry missing its results map must never crash the home screen. */
+  const g = s.games[id];
+  if (!g.results || typeof g.results !== "object") g.results = {};
+  if (typeof g.streak !== "number") g.streak = 0;
+  return g;
 }
 function recordResult(id, key, won, summary) {
   const s = loadState();
@@ -155,11 +160,16 @@ function accountProfile() {
 }
 function accountDropdownHTML() {
   const bp = loadBP();
-  const achCount = ACHIEVEMENTS.filter(a => bp.achievements[a.id]).length;
+  /* The popout's achievements stat counts ALL tiers: unlocked
+     achievements across Guest + Account + Premium over the full
+     catalogue (12 + 8 + 15 = 35). One number, consistent with the
+     stored ledger no matter which tier an unlock came from.
+     Documented in BUILD_LOG (combined build). */
+  const achCount = ALL_ACHIEVEMENTS.filter(a => bp.achievements[a.id]).length;
   const best = Math.max(0, ...GAMES.map(g => effectiveStreak(g.id)));
   const stats = `<div class="acct-stats">
       <div class="acct-stat"><b>${countSolves()}</b><span>solves</span></div>
-      <div class="acct-stat"><b>${achCount}/${ACHIEVEMENTS.length}</b><span>achievements</span></div>
+      <div class="acct-stat"><b>${achCount}/${ALL_ACHIEVEMENTS.length}</b><span>achievements</span></div>
       <div class="acct-stat"><b>${best}</b><span>best streak</span></div>
       <div class="acct-stat"><b>${bp.totalEarned}</b><span>BP earned</span></div>
     </div>`;
@@ -209,9 +219,21 @@ function isPremium() {
    show it forever without ever re-awarding. */
 const BPKEY = "checkball_bp_v1";
 function defaultBP() {
-  return { v: 1, balance: 0, totalEarned: 0, awards: {}, bonus: {}, opens: {},
+  return { v: 1, balance: 0, totalEarned: 0, totalSpent: 0, awards: {}, bonus: {}, opens: {},
     achievements: {}, achSeen: {},
     perks: { freezes: 0, reviveCredits: 0, archivePassDate: null },
+    /* Combined build (Premium Store + 3-tier achievements):
+       buffs — premium-store buff state (doubleUntil = epoch ms the
+       Double Points pass runs to; lastBuy = per-buff purchase stamps
+       driving the 7d/14d cooldowns). stats.premStoreBuys counts
+       premium-store transactions (buys + free claims). account.since
+       = when the signed-in seam was first seen on (member-age
+       achievements measure from it). totalSpent feeds the premium
+       "Big Spender" achievement; it only counts BP spent from this
+       build forward (older saves start at 0 — documented in the log). */
+    buffs: { doubleUntil: 0, lastBuy: {} },
+    stats: { premStoreBuys: 0 },
+    account: { since: 0 },
     cosmetics: { owned: [], equipped: { theme: null, share: null, flame: null, court: null, pic: null, frame: null } } };
 }
 function loadBP() {
@@ -227,6 +249,10 @@ function loadBP() {
   const d = defaultBP();
   for (const k of Object.keys(d)) if (bp[k] == null) bp[k] = d[k];
   bp.perks = Object.assign({}, d.perks, bp.perks || {});
+  bp.buffs = Object.assign({}, d.buffs, bp.buffs || {});
+  bp.buffs.lastBuy = Object.assign({}, (bp.buffs || {}).lastBuy || {});
+  bp.stats = Object.assign({}, d.stats, bp.stats || {});
+  bp.account = Object.assign({}, d.account, bp.account || {});
   bp.cosmetics = Object.assign({}, d.cosmetics, bp.cosmetics || {});
   bp.cosmetics.equipped = Object.assign({}, d.cosmetics.equipped, (bp.cosmetics || {}).equipped || {});
   return bp;
@@ -356,8 +382,15 @@ function awardBP(gameId, date, opts) {
   const sm = streakMultOf(effectiveStreak(opts.streakId || gameId));
   const prem = isPremium();
   const pm = prem ? 1.5 : 1;
-  const amt = base > 0 ? Math.max(1, Math.round(effBase * sm * pm)) : 0;
-  const rec = { bp: amt, base, hardMult, streakMult: Math.round(sm * 100) / 100, premMult: pm, revived, speedGated: gated, cashPremium: prem, at: Date.now() };
+  /* Double Points Day Pass (Premium Store buff): while its 24h
+     window is live, every puzzle award is doubled — applied AFTER
+     the streak and premium multipliers, on the gated/revived base
+     alike (the pass doubles whatever the run earned). The flat
+     all-daily bonus and achievement grants are NOT puzzle awards
+     and are never doubled. */
+  const dbl = (bp.buffs && bp.buffs.doubleUntil > Date.now()) ? 2 : 1;
+  const amt = base > 0 ? Math.max(1, Math.round(effBase * sm * pm * dbl)) : 0;
+  const rec = { bp: amt, base, hardMult, streakMult: Math.round(sm * 100) / 100, premMult: pm, dblMult: dbl, revived, speedGated: gated, cashPremium: prem, at: Date.now() };
   bp.awards[akey] = rec;
   bp.balance += amt; bp.totalEarned += amt;
   saveBP(bp);
@@ -370,7 +403,7 @@ function bpAwardFor(gameId, date) { return loadBP().awards[gameId + ":" + date] 
 function bpLineHTML(gameId, date) {
   const rec = bpAwardFor(gameId, date);
   if (!rec || (rec.bp <= 0 && !rec.speedGated)) return "";
-  let line = `+${rec.bp} BP <span class="bp-detail">(base ${rec.base}${rec.hardMult ? ` × hard ${rec.hardMult}` : ""} × streak ${rec.streakMult.toFixed(1)}${rec.premMult > 1 ? " × premium 1.5" : ""})</span>`;
+  let line = `+${rec.bp} BP <span class="bp-detail">(base ${rec.base}${rec.hardMult ? ` × hard ${rec.hardMult}` : ""} × streak ${rec.streakMult.toFixed(1)}${rec.premMult > 1 ? " × premium 1.5" : ""}${rec.dblMult > 1 ? " × double 2.0" : ""})</span>`;
   if (rec.revived) line += `<br><span class="bp-detail">Revive used — points halved.</span>`;
   if (rec.speedGated) line += `<br><span class="bp-detail">Solved very fast — minimum points awarded.</span>`;
   return `<p class="sub bp-line">🪙 ${line}</p>`;
@@ -417,6 +450,70 @@ function countSolves() {
   for (const [id, g] of Object.entries(s.games || {})) for (const [d, r] of Object.entries(g.results || {})) if (r && r.won) seen.add(id + ":" + d);
   return seen.size;
 }
+/* ---------- achievement stat helpers (3-tier expansion) ----------
+   All read the existing play/streak/BP state — no new tracking,
+   except where noted in the log (archive solves use the setPlay
+   `arc` flag; BP spent / premium-store buys are counters that only
+   exist from this build forward). */
+function wonGame(id) {
+  const s = loadState();
+  if (s.plays) for (const [k, p] of Object.entries(s.plays)) if (k.startsWith(id + ":") && p && p.finished && p.won) return true;
+  const g = (s.games || {})[id];
+  if (g && g.results) for (const r of Object.values(g.results)) if (r && r.won) return true;
+  return false;
+}
+function maxStoredStreak() {
+  const s = loadState();
+  return Math.max(0, ...Object.values(s.games || {}).map(g => g.streak || 0));
+}
+function countPlaysWhere(prefix, pred) {
+  const s = loadState();
+  let n = 0;
+  if (s.plays) for (const [k, p] of Object.entries(s.plays)) if (k.startsWith(prefix) && p && pred(p)) n++;
+  return n;
+}
+const countPerfectHard = () => countPlaysWhere("shotchart-hard:", p => p.finished && (p.score || 0) >= 100);
+const countTwinHardWins = () => countPlaysWhere("twin-hard:", p => p.finished && p.won);
+const countRUPerfect = () => countPlaysWhere("runnerup:", p => p.finished && p.won2 && p.won3);
+const countArchiveSolves = () => countPlaysWhere("", p => p.arc && p.finished && p.won);
+function countRevivesUsed() {
+  const s = loadState();
+  let n = 0;
+  if (s.plays) for (const p of Object.values(s.plays)) if (p) n += (p.revivesUsed || 0) + (p.refills || 0);
+  return n;
+}
+function wonOn(id, date) {
+  if (id === "twin") {
+    for (const k of ["twin-mc", "twin-hard", "twin"]) { const p = getPlay(k, date); if (p && p.finished && p.won) return true; }
+    const r = gameState("twin").results[date];
+    return !!(r && r.won);
+  }
+  const p = getPlay(id, date);
+  if (p && p.finished && p.won) return true;
+  const r = gameState(id).results[date];
+  return !!(r && r.won);
+}
+/* Perfect Week: the best count of "full house" days (all four daily
+   games WON — Trade Tree not required) inside any single Mon–Sun
+   week. Simplified from "every puzzle solved 5+ days" to wins-only,
+   matching how the daily bonus counts a full day. */
+function perfectWeekInfo() {
+  const s = loadState();
+  const dates = new Set();
+  if (s.plays) for (const [k, p] of Object.entries(s.plays)) if (p && p.finished && p.won) dates.add(k.slice(k.lastIndexOf(":") + 1));
+  for (const g of Object.values(s.games || {})) for (const [d, r] of Object.entries(g.results || {})) if (r && r.won) dates.add(d);
+  const ids = ["shotchart", "thatgame", "twin", "runnerup"];
+  const byWeek = {};
+  let best = 0;
+  for (const d of dates) {
+    if (!ids.every(id => wonOn(id, d))) continue;
+    const dow = (new Date(d + "T12:00:00").getDay() + 6) % 7; // Mon = 0
+    const mon = addDaysKey(d, -dow);
+    byWeek[mon] = (byWeek[mon] || 0) + 1;
+    if (byWeek[mon] > best) best = byWeek[mon];
+  }
+  return { best, done: best >= 5 };
+}
 const ACHIEVEMENTS = [
   { id: "first-solve", name: "First Solve", bp: 10, desc: "Win any game, any day.",
     prog: () => `${Math.min(countSolves(), 1)} / 1 solves`, done: () => countSolves() >= 1 },
@@ -433,15 +530,114 @@ const ACHIEVEMENTS = [
   { id: "first-tree", name: "First Trade Tree", bp: 20, desc: "Complete a Trade Tree on a Tuesday.",
     prog: () => { const s = loadState(); const hit = s.plays && Object.entries(s.plays).some(([k, p]) => k.startsWith("tree:") && p && p.finished); return hit ? "Completed" : "Not yet"; },
     done: () => { const s = loadState(); return !!(s.plays && Object.entries(s.plays).some(([k, p]) => k.startsWith("tree:") && p && p.finished)); } },
+  /* Guest tier additions (combined build): the original 6 above are
+     unchanged (ids/rewards), these 6 bring the guest tier to 12. */
+  { id: "win-thatgame", name: "Called It", bp: 15, desc: "Win a Name That Game puzzle.",
+    prog: () => wonGame("thatgame") ? "Done" : "Not yet", done: () => wonGame("thatgame") },
+  { id: "win-runnerup", name: "Podium Picker", bp: 15, desc: "Win a Runner-Up puzzle (name who finished second).",
+    prog: () => wonGame("runnerup") ? "Done" : "Not yet", done: () => wonGame("runnerup") },
+  { id: "win-twin-hard", name: "Hard Twin", bp: 20, desc: "Win Stat Twin in Hard mode (open list).",
+    prog: () => wonGame("twin-hard") ? "Done" : "Not yet", done: () => wonGame("twin-hard") },
+  { id: "streak-3", name: "Warming Up", bp: 15, desc: "Reach a 3 streak in any one game (3 weeks for Trade Tree).",
+    prog: () => `${Math.min(maxStoredStreak(), 3)} / 3`, done: () => maxStoredStreak() >= 3 },
+  { id: "solves-50", name: "50 Total Solves", bp: 60, desc: "Win 50 puzzles across all games.",
+    prog: () => `${Math.min(countSolves(), 50)} / 50 solves`, done: () => countSolves() >= 50 },
+  { id: "earned-500", name: "BP Earner", bp: 30, desc: "Earn 500 BP all-time (puzzle awards, bonuses and achievements all count).",
+    prog: () => `${Math.min(loadBP().totalEarned, 500)} / 500 BP`, done: () => loadBP().totalEarned >= 500 },
 ];
+/* ---------- ACCOUNT tier ----------
+   Locked until sign-in exists: the whole tier only TRACKS while
+   isSignedIn() is true (the Firebase phase flips that seam). Member-
+   age achievements measure from bp.account.since, stamped the first
+   time checkAchievements sees the signed-in state. Retroactive vs
+   forward-only per achievement is documented in BUILD_LOG. */
+const ACCOUNT_ACHIEVEMENTS = [
+  { id: "acct-signin", name: "Welcome to the Club", bp: 10, desc: "Sign in for the first time.",
+    prog: () => loadBP().account.since ? "Done" : "Not yet", done: () => loadBP().account.since > 0 },
+  { id: "acct-week", name: "One Week a Member", bp: 25, desc: "Be signed in for 7 days.",
+    prog: () => { const s = loadBP().account.since; return s ? `${Math.min(7, Math.floor((Date.now() - s) / 86400000))} / 7 days` : "0 / 7 days"; },
+    done: () => { const s = loadBP().account.since; return !!s && Date.now() - s >= 7 * 86400000; } },
+  { id: "acct-month", name: "One Month a Member", bp: 50, desc: "Be signed in for 30 days.",
+    prog: () => { const s = loadBP().account.since; return s ? `${Math.min(30, Math.floor((Date.now() - s) / 86400000))} / 30 days` : "0 / 30 days"; },
+    done: () => { const s = loadBP().account.since; return !!s && Date.now() - s >= 30 * 86400000; } },
+  { id: "acct-dressed", name: "Dressed Up", bp: 20, desc: "Equip a profile picture AND a profile frame at the same time.",
+    prog: () => { const e = loadBP().cosmetics.equipped; return `${(e.pic ? 1 : 0) + (e.frame ? 1 : 0)} / 2 equipped`; },
+    done: () => { const e = loadBP().cosmetics.equipped; return !!e.pic && !!e.frame; } },
+  { id: "acct-wardrobe", name: "Full Wardrobe", bp: 40, desc: "Own 5 cosmetics.",
+    prog: () => `${Math.min(loadBP().cosmetics.owned.length, 5)} / 5 owned`, done: () => loadBP().cosmetics.owned.length >= 5 },
+  { id: "acct-century", name: "Century as a Member", bp: 60, desc: "Reach 100 total solves.",
+    prog: () => `${Math.min(countSolves(), 100)} / 100 solves`, done: () => countSolves() >= 100 },
+  { id: "acct-banker", name: "BP Banker", bp: 40, desc: "Hold a balance of 1,000 BP at once.",
+    prog: () => `${Math.min(loadBP().balance, 1000)} / 1,000 BP`, done: () => loadBP().balance >= 1000 },
+  { id: "acct-prepared", name: "Prepared", bp: 20, desc: "Hold 2 Streak Freezes (a full bench).",
+    prog: () => `${Math.min(loadBP().perks.freezes, 2)} / 2 held`, done: () => loadBP().perks.freezes >= 2 },
+];
+/* ---------- PREMIUM tier ----------
+   Only TRACKS while Premium is active (isPremium()); conditions read
+   the same lifetime stats, so a player who qualifies the moment they
+   go Premium unlocks on the next check. Rewards are BP, plus one
+   cosmetic grant (frame-champion) that is sold nowhere. */
+const PREMIUM_ACHIEVEMENTS = [
+  { id: "prem-streak-14", name: "Fortnight Fire", bp: 75, desc: "Reach a 14 streak in any one game.",
+    prog: () => `${Math.min(maxStoredStreak(), 14)} / 14`, done: () => maxStoredStreak() >= 14 },
+  { id: "prem-streak-30", name: "30-Day Streak", bp: 150, desc: "Reach a 30 streak in any one game (30 weeks for Trade Tree).",
+    prog: () => `${Math.min(maxStoredStreak(), 30)} / 30`, done: () => maxStoredStreak() >= 30 },
+  { id: "prem-perfect-hard-5", name: "Perfect Hard ×5", bp: 150, desc: "Score 100/100 in Shot Chart Hard five times.",
+    prog: () => `${Math.min(countPerfectHard(), 5)} / 5`, done: () => countPerfectHard() >= 5 },
+  { id: "prem-full-house-7", name: "Full House ×7", bp: 100, desc: "Finish every daily game on 7 different days.",
+    prog: () => `${Math.min(Object.keys(loadBP().bonus).length, 7)} / 7 days`, done: () => Object.keys(loadBP().bonus).length >= 7 },
+  { id: "prem-solves-100", name: "100 Total Solves", bp: 100, desc: "Win 100 puzzles across all games.",
+    prog: () => `${Math.min(countSolves(), 100)} / 100 solves`, done: () => countSolves() >= 100 },
+  { id: "prem-perfect-week", name: "Perfect Week", bp: 200, grant: "frame-champion", desc: "Win every daily game on 5+ days in a single Mon–Sun week. Grants the Champion Ring frame — sold nowhere.",
+    prog: () => `${Math.min(perfectWeekInfo().best, 5)} / 5 days`, done: () => perfectWeekInfo().done },
+  { id: "prem-earned-5000", name: "High Roller", bp: 150, desc: "Earn 5,000 BP all-time.",
+    prog: () => `${Math.min(loadBP().totalEarned, 5000)} / 5,000 BP`, done: () => loadBP().totalEarned >= 5000 },
+  { id: "prem-store-buy", name: "Premium Shopper", bp: 50, desc: "Buy or claim anything in the Premium Store.",
+    prog: () => loadBP().stats.premStoreBuys ? "Done" : "Not yet", done: () => loadBP().stats.premStoreBuys >= 1 },
+  { id: "prem-seasonal", name: "Seasonal Style", bp: 40, desc: "Own the seasonal Frost Court tint.",
+    prog: () => loadBP().cosmetics.owned.includes("court-frost") ? "Owned" : "Not yet", done: () => loadBP().cosmetics.owned.includes("court-frost") },
+  { id: "prem-revives-10", name: "Second Chances", bp: 60, desc: "Use 10 revives across all games.",
+    prog: () => `${Math.min(countRevivesUsed(), 10)} / 10`, done: () => countRevivesUsed() >= 10 },
+  { id: "prem-archive-25", name: "Archive Diver", bp: 80, desc: "Win 25 archive puzzles (past dates played from the Archive).",
+    prog: () => `${Math.min(countArchiveSolves(), 25)} / 25`, done: () => countArchiveSolves() >= 25 },
+  { id: "prem-cosmetics-3", name: "Collector", bp: 50, desc: "Own 3 cosmetics.",
+    prog: () => `${Math.min(loadBP().cosmetics.owned.length, 3)} / 3 owned`, done: () => loadBP().cosmetics.owned.length >= 3 },
+  { id: "prem-spent-1000", name: "Big Spender", bp: 75, desc: "Spend 1,000 BP in the stores (counted from the Premium Store build onward).",
+    prog: () => `${Math.min(loadBP().totalSpent, 1000)} / 1,000 BP`, done: () => loadBP().totalSpent >= 1000 },
+  { id: "prem-twin-hard-10", name: "Open Book", bp: 80, desc: "Win Stat Twin Hard mode 10 times.",
+    prog: () => `${Math.min(countTwinHardWins(), 10)} / 10 wins`, done: () => countTwinHardWins() >= 10 },
+  { id: "prem-ru-perfect-5", name: "Podium Expert", bp: 80, desc: "Nail BOTH the 2nd and 3rd place in Runner-Up, five times.",
+    prog: () => `${Math.min(countRUPerfect(), 5)} / 5`, done: () => countRUPerfect() >= 5 },
+];
+const ALL_ACHIEVEMENTS = [...ACHIEVEMENTS, ...ACCOUNT_ACHIEVEMENTS, ...PREMIUM_ACHIEVEMENTS];
+/* Tiered checking: the GUEST tier always tracks. The ACCOUNT tier
+   tracks only while signed in (the seam) — the first signed-in check
+   stamps bp.account.since, which the member-age achievements measure
+   from. The PREMIUM tier tracks only while Premium is active.
+   Unlocks are permanent and award once, whichever tier they came
+   from; a cosmetic grant (a.grant) is added to owned cosmetics. */
 function checkAchievements() {
-  const bp = loadBP();
+  let bp = loadBP();
+  if (isSignedIn() && !(bp.account && bp.account.since)) {
+    bp.account = Object.assign({}, bp.account, { since: Date.now() });
+    saveBP(bp);
+    bp = loadBP();
+  }
   let changed = false;
-  for (const a of ACHIEVEMENTS) {
-    if (!bp.achievements[a.id] && a.done()) {
-      bp.achievements[a.id] = { at: Date.now(), bp: a.bp };
-      bp.balance += a.bp; bp.totalEarned += a.bp;
-      changed = true;
+  const tiers = [
+    [ACHIEVEMENTS, true],
+    [ACCOUNT_ACHIEVEMENTS, isSignedIn()],
+    [PREMIUM_ACHIEVEMENTS, isPremium()],
+  ];
+  for (const [list, active] of tiers) {
+    if (!active) continue;
+    for (const a of list) {
+      if (!bp.achievements[a.id] && a.done()) {
+        bp.achievements[a.id] = { at: Date.now(), bp: a.bp || 0 };
+        if (a.bp) { bp.balance += a.bp; bp.totalEarned += a.bp; }
+        if (a.grant && !bp.cosmetics.owned.includes(a.grant)) bp.cosmetics.owned.push(a.grant);
+        changed = true;
+      }
     }
   }
   if (changed) { saveBP(bp); renderBPPill(); }
@@ -451,7 +647,7 @@ function checkAchievements() {
    them marks them seen, so each unlock is announced exactly once. */
 function toastHTML() {
   const bp = loadBP();
-  const fresh = ACHIEVEMENTS.filter(a => bp.achievements[a.id] && !bp.achSeen[a.id]);
+  const fresh = ALL_ACHIEVEMENTS.filter(a => bp.achievements[a.id] && !bp.achSeen[a.id]);
   if (!fresh.length) return "";
   fresh.forEach(a => { bp.achSeen[a.id] = 1; });
   saveBP(bp);
@@ -498,6 +694,17 @@ const COSMETICS = [
   { id: "frame-silver", cat: "frame", key: "silver", name: "Silver Ring", kind: "Profile frame", price: 150, desc: "A clean silver ring around your avatar." },
   { id: "frame-gold", cat: "frame", key: "gold", name: "Gold Ring", kind: "Profile frame", price: 250, premiumFree: true, desc: "A championship gold ring around your avatar. FREE for Premium members." },
   { id: "frame-neon", cat: "frame", key: "neon", name: "Neon Glow", kind: "Profile frame", price: 300, desc: "A pulsing neon glow around your avatar." },
+  /* Premium Store exclusives (premiumStore: true): listed ONLY in
+     the Premium Store section of the Store page — never in the
+     normal lists. Same buy/claim/equip machinery once Premium is
+     active; non-premium players see them locked. */
+  { id: "pic-diamond", cat: "pic", key: "diamond", name: "Diamond Ball", kind: "Profile picture · Premium", price: 400, premiumStore: true, desc: "An ice-cold diamond ball (a CSS tint on the 🏀). Premium Store exclusive." },
+  { id: "frame-aurora", cat: "frame", key: "aurora", name: "Aurora Ring", kind: "Profile frame · Premium", price: 300, premiumFree: true, premiumStore: true, desc: "A shimmering aurora ring around your avatar. FREE for Premium members." },
+  { id: "share-royal", cat: "share", key: "royal", name: "Royal Card", kind: "Share-card theme · Premium", price: 350, premiumStore: true, desc: "Your share cards go royal purple. Premium Store exclusive." },
+  /* Achievement reward (unlisted: true): never sold or listed in any
+     store — granted by the Premium "Perfect Week" achievement and
+     rendered as an equip row only once owned. */
+  { id: "frame-champion", cat: "frame", key: "champion", name: "Champion Ring", kind: "Profile frame · Achievement reward", price: 0, unlisted: true, desc: "A gold-and-fire ring earned by a Perfect Week. Not sold anywhere." },
   /* Limited rotation: exactly one of these is featured (and buyable)
      each ISO week; the rest are unbuyable and unlisted until their
      week comes around. They live in COSMETICS so the standard
@@ -580,6 +787,16 @@ function getPlay(id, date) {
 function setPlay(id, date, play) {
   const s = loadState();
   if (!s.plays) s.plays = {};
+  /* Archive marker: a play FIRST saved under a date other than the
+     day it was started is an archive play (the archive is the only
+     in-app route to a non-today puzzle). The flag is set once, at
+     creation, and preserved across the game's later saves, which
+     rebuild the play object from scratch. It feeds the premium
+     "Archive Diver" achievement. Plays saved before this build have
+     no flag and don't count (forward-only — documented in the log). */
+  const prev = s.plays[id + ":" + date];
+  if (prev && prev.arc) play.arc = 1;
+  else if (!prev && date !== todayKey()) play.arc = 1;
   s.plays[id + ":" + date] = play;
   saveState(s);
 }
@@ -863,6 +1080,7 @@ function shareVariant() {
   const eq = loadBP().cosmetics.equipped.share;
   if (eq === "gold") return "theme-gold";
   if (eq === "neon") return "theme-neon";
+  if (eq === "royal") return "theme-royal";
   if (isPremium()) return "premium";
   return "standard";
 }
@@ -937,6 +1155,7 @@ async function exportShareImage(o) {
     premium: { bg: "#12100a", panel: "#1d1807", border: "#f5c044", accent: "#f5c044", text: "#fdf6dd", dim: "#cbbd8a", chip: "#2a2210" },
     "theme-gold": { bg: "#12100a", panel: "#1d1807", border: "#f5c044", accent: "#f5c044", text: "#fdf6dd", dim: "#cbbd8a", chip: "#2a2210" },
     "theme-neon": { bg: "#070714", panel: "#101024", border: "#37f4e4", accent: "#37f4e4", text: "#eafffb", dim: "#8fd8d2", chip: "#122b33" },
+    "theme-royal": { bg: "#0e0718", panel: "#1a0f2e", border: "#b18cff", accent: "#b18cff", text: "#f4efff", dim: "#c4aef0", chip: "#241640" },
   };
   const pal = PALS[variant] || PALS.standard;
   let cv, ctx;
@@ -1987,12 +2206,12 @@ async function gameTwin(date, archive) {
     </div>
     ${breakdownHTML()}` : "";
     view.innerHTML = `
-      <button class="backlink" data-nav="#/">← All games</button>
+      <a class="back-link" href="#/">← All games</a>
       <h2>${g.icon} ${g.name} ${archive ? `<span class="tag">ARCHIVE · ${fmtDate(date)}</span>` : ""}</h2>
-      <p class="sub">Two player-seasons with near-identical stat profiles. Find the twin. <b>Today's rotation: ${rotation === "era" ? "Era (all-time greats)" : "Current (today's stars)"}.</b> Multiple Choice and Hard serve <b>different puzzles</b> today — play both.</p>
-      <div class="tabs">
-        <button id="tabMc" data-mode="mc" class="${mode === "mc" ? "on" : ""}">Multiple Choice${mc.done ? " ✓" : ""}</button>
-        <button id="tabHard" data-mode="hard" class="${mode === "hard" ? "on" : ""}">Hard — name any season${hd.done ? " ✓" : ""}</button>
+      <p class="twin-intro">Two player-seasons with near-identical stat profiles. Find the twin. <b>Today's rotation: ${rotation === "era" ? "Era (all-time greats)" : "Current (today's stars)"}.</b> Multiple Choice and Hard serve <b>different puzzles</b> today — play both.</p>
+      <div class="mode-tabs">
+        <button id="tabMc" data-mode="mc" class="mode-tab ${mode === "mc" ? "active" : ""}">Multiple Choice${mc.done ? " ✓" : ""}</button>
+        <button id="tabHard" data-mode="hard" class="mode-tab ${mode === "hard" ? "active" : ""}">Hard — name any season${hd.done ? " ✓" : ""}</button>
       </div>
       <div class="flex">${anchorCard()}${twinResult ? "" : playerCard({ name: "?", season: "???", team: "?", pos: "?", stats: twin.stats, portrait: undefined }, "The twin")}</div>
       ${body}
@@ -2798,6 +3017,52 @@ function storeBuyBtn(label, price, balance, extraDisabled) {
   const note = !afford ? `Need ${price - balance} more BP` : "";
   return `<button type="button" class="btn" ${disabled ? "disabled" : ""}>${label} — ${price} BP</button>${note ? `<span class="small">${note}</span>` : ""}`;
 }
+/* ================= PREMIUM STORE (combined build) =================
+   A section ON the Store page, below the normal store. Visible to
+   everyone — non-premium players see the goods locked ("Premium
+   members only" + upsell), which is the point. Premium players buy
+   BUFFS with BP (they still spend BP — premium isn't a free pass)
+   and premium-exclusive cosmetics. Buffs apply through the EXISTING
+   systems: purchased-hint counter, revive credits, freeze inventory,
+   and a timed doubleUntil the award pipeline reads.
+   Prices (premium-tier sinks, set at build): Double Points Pass
+   300 BP (a full day of doubled earnings is the strongest item in
+   the economy — priced like it), Hint Bundle 175 (5 hints; single
+   is 40, so the bundle saves 25), Revive Bundle 150 (3 credits;
+   single is 60, saves 30), Freeze Bundle 160 (2 freezes; single is
+   100, saves 40 — bundle pricing rewards the weekly rhythm).
+   COOLDOWNS (owner-approved split): bundles refresh 7 days after
+   purchase; the Double Points Pass refreshes after 14 days. Per
+   buff, from the purchase timestamp in bp.buffs.lastBuy. */
+const BUFF_DEFS = [
+  { id: "double", name: "Double Points Day Pass", icon: "✨", price: 300, cdDays: 14,
+    desc: "×2 Ball Points on every puzzle award for 24 hours from purchase. The flat daily bonus and achievement grants are not doubled.",
+    status: bp => (bp.buffs.doubleUntil > Date.now()) ? `<span class="buff-active">Active — doubles until ${new Date(bp.buffs.doubleUntil).toLocaleString()}</span>` : "Not active",
+    apply: bp => { bp.buffs.doubleUntil = Date.now() + 86400000; } },
+  { id: "hints", name: "Hint Bundle", icon: "💡", price: 175, cdDays: 7,
+    desc: "Five purchased hints in your wallet (single hints are 40 BP each). Refills never take purchased hints away.",
+    status: () => `${currentWallet().purchased} purchased hints in wallet`,
+    apply: () => { const c = currentWallet(); c.w.purchased += 5; localStorage.setItem(WKEY, JSON.stringify(c.w)); mirrorWrite(); renderHintPill(); } },
+  { id: "revives", name: "Revive Bundle", icon: "🎟", price: 150, cdDays: 7,
+    desc: "Three revive credits (single credits are 60 BP each) — each applies instantly on a revive prompt, no simulated ad.",
+    status: () => `${reviveCreditCount()} credits held`,
+    apply: bp => { bp.perks.reviveCredits += 3; } },
+  { id: "freezes", name: "Freeze Bundle", icon: "❄️", price: 160, cdDays: 7,
+    desc: "Two Streak Freezes (single freezes are 100 BP each). Premium stockpile: bundle buys may take you past the normal 2-held cap — the 7-day cooldown is the limit instead.",
+    status: () => `${loadBP().perks.freezes} freezes held`,
+    apply: bp => { bp.perks.freezes += 2; } },
+];
+function buffCooldownUntil(bp, def) {
+  const last = (bp.buffs.lastBuy || {})[def.id] || 0;
+  return last ? last + def.cdDays * 86400000 : 0;
+}
+function fmtCountdown(ms) {
+  const d = Math.floor(ms / 86400000), h = Math.floor((ms % 86400000) / 3600000), m = Math.ceil((ms % 3600000) / 60000);
+  if (d > 0) return `${d}d ${h}h`;
+  if (h > 0) return `${h}h ${m}m`;
+  return `${Math.max(m, 1)}m`;
+}
+let storeTickTimer = null;
 function renderStore(params) {
   checkAchievements();
   const bp = loadBP();
@@ -2830,8 +3095,11 @@ function renderStore(params) {
         <div class="small">${priceLine}</div></div></div>
       <div class="store-buy">${action}</div></div>`;
   };
-  const cosRows = COSMETICS.filter(c => !c.limited && c.cat !== "pic" && c.cat !== "frame").map(cosRow).join("");
-  const profileRows = COSMETICS.filter(c => !c.limited && (c.cat === "pic" || c.cat === "frame")).map(cosRow).join("");
+  const cosRows = COSMETICS.filter(c => !c.limited && !c.premiumStore && !c.unlisted && c.cat !== "pic" && c.cat !== "frame").map(cosRow).join("");
+  const profileRows = COSMETICS.filter(c => !c.limited && !c.premiumStore && !c.unlisted && (c.cat === "pic" || c.cat === "frame")).map(cosRow).join("");
+  /* Achievement-reward cosmetics (unlisted) appear as equip rows in
+     the profile section once owned — they are never listed for sale. */
+  const rewardRows = COSMETICS.filter(c => c.unlisted && bp.cosmetics.owned.includes(c.id)).map(cosRow).join("");
   const lim = limitedItem();
   const defaultPicRow = `<div class="store-item">
       <div class="store-main"><span class="store-icon">${avatarHTML("store-av", null, null)}</span>
@@ -2843,12 +3111,56 @@ function renderStore(params) {
         <div><div class="store-name">Bronze Ring <span class="tag">Profile frame · Default</span></div><div class="small">The standard thin bronze ring every player starts with.</div>
         <div class="small">Owned</div></div></div>
       <div class="store-buy">${bp.cosmetics.equipped.frame === null ? `<span class="small">Equipped ✓</span>` : `<button type="button" class="btn ghost" data-unequip="frame">Equip default</button>`}</div></div>`;
-  const achRows = ACHIEVEMENTS.map(a => {
-    const un = bp.achievements[a.id];
-    return `<div class="store-item"><div class="store-main"><span class="store-icon">${un ? "🏆" : "🔒"}</span>
-      <div><div class="store-name">${esc(a.name)} — +${a.bp} BP</div><div class="small">${esc(a.desc)}</div>
-      <div class="small">${un ? "Unlocked ✓" : "Progress: " + esc(a.prog())}</div></div></div></div>`;
+  /* Premium Store rows (buffs + premium cosmetics). */
+  const prem = isPremium();
+  const buffRows = BUFF_DEFS.map(def => {
+    const until = buffCooldownUntil(bp, def);
+    const cdLeft = until - Date.now();
+    let action, wrapAttr;
+    if (!prem) { action = `<button type="button" class="btn" disabled>Premium only</button>`; wrapAttr = `data-buffwrap="${def.id}"`; }
+    else if (cdLeft > 0) { action = `<span class="buff-cd" data-cd-until="${until}">Refreshes in ${fmtCountdown(cdLeft)}</span>`; wrapAttr = `data-buffwrap="${def.id}"`; }
+    else { action = storeBuyBtn("Buy", def.price, bal, false); wrapAttr = `data-buff="${def.id}"`; }
+    return `<div class="store-item">
+      <div class="store-main"><span class="store-icon">${def.icon}</span>
+        <div><div class="store-name">${def.name} <span class="tag">Premium buff</span></div><div class="small">${def.desc}</div>
+        <div class="small">${def.status(bp)}</div></div></div>
+      <div class="store-buy" ${wrapAttr}>${action}</div></div>`;
   }).join("");
+  const premCosRow = c => {
+    const owned = bp.cosmetics.owned.includes(c.id);
+    const equipped = bp.cosmetics.equipped[c.cat] === c.key;
+    let action;
+    if (!owned && !prem) action = `<button type="button" class="btn" disabled>Premium only</button>`;
+    else if (!owned && c.premiumFree) action = `<span data-pclaim="${c.id}"><button type="button" class="btn">Claim — FREE for Premium</button></span>`;
+    else if (!owned) action = `<span data-pcos="${c.id}">${storeBuyBtn("Buy", c.price, bal, false)}</span>`;
+    else if (equipped) action = `<button type="button" class="btn ghost" data-unequip="${c.cat}">Equipped ✓ — unequip</button>`;
+    else action = `<button type="button" class="btn" data-equip="${c.id}">Equip</button>`;
+    const icon = c.cat === "pic" ? avatarHTML("store-av", c.key, null)
+      : c.cat === "frame" ? avatarHTML("store-av", null, c.key)
+      : c.cat === "share" ? "🃏" : "🎨";
+    const priceLine = owned ? "Owned" : !prem ? `${c.price} BP · Premium members only` : c.premiumFree ? "FREE for Premium · or " + c.price + " BP" : c.price + " BP";
+    return `<div class="store-item">
+      <div class="store-main"><span class="store-icon">${icon}</span>
+        <div><div class="store-name">${esc(c.name)} <span class="tag">${esc(c.kind)}</span></div><div class="small">${esc(c.desc)}</div>
+        <div class="small">${priceLine}</div></div></div>
+      <div class="store-buy">${action}</div></div>`;
+  };
+  const premCosRows = COSMETICS.filter(c => c.premiumStore).map(premCosRow).join("");
+  /* Achievements, three tiers. Locked tiers still list every
+     achievement (conditions visible) — the lock is on tracking. */
+  const achRow = (a, tierLocked, lockMsg) => {
+    const un = bp.achievements[a.id];
+    const grantName = a.grant ? ((COSMETICS.find(c => c.id === a.grant) || {}).name || "Cosmetic") : null;
+    const reward = (grantName ? grantName + " + " : "") + `+${a.bp} BP`;
+    return `<div class="store-item"><div class="store-main"><span class="store-icon">${un ? "🏆" : "🔒"}</span>
+      <div><div class="store-name">${esc(a.name)} — ${reward}</div><div class="small">${esc(a.desc)}</div>
+      <div class="small">${un ? "Unlocked ✓" : tierLocked ? lockMsg : "Progress: " + esc(a.prog())}</div></div></div></div>`;
+  };
+  const guestAchRows = ACHIEVEMENTS.map(a => achRow(a, false, "")).join("");
+  const acctTierLocked = !isSignedIn();
+  const acctAchRows = ACCOUNT_ACHIEVEMENTS.map(a => achRow(a, acctTierLocked, "Locked — sign in to unlock tracking")).join("");
+  const premTierLocked = !prem;
+  const premAchRows = PREMIUM_ACHIEVEMENTS.map(a => achRow(a, premTierLocked, "Locked — Premium members only")).join("");
   view.innerHTML = `<a class="back-link" href="#/">← All games</a>
     ${toastHTML()}
     <div class="panel">
@@ -2862,6 +3174,7 @@ function renderStore(params) {
       ${defaultPicRow}
       ${defaultFrameRow}
       ${profileRows}
+      ${rewardRows}
       <h3 class="store-h">Cosmetics</h3>
       ${cosRows}
       <h3 class="store-h">Coming at launch</h3>
@@ -2871,8 +3184,19 @@ function renderStore(params) {
       <div class="store-item"><div class="store-main"><span class="store-icon">⭐</span>
         <div><div class="store-name">CheckBall Premium</div><div class="small">US$4.99/mo or US$29.99/yr — or 3,000 BP for 30 days once accounts land. <a href="#/premium" style="text-decoration:underline">See what Premium includes</a>.</div></div></div>
         <div class="store-buy"><button type="button" class="btn" disabled>Coming at launch</button></div></div>
+      <h3 class="store-h">⭐ Premium Store</h3>
+      ${prem ? "" : `<div class="prem-lock">🔒 <b>Premium members only.</b> Buffs and exclusive cosmetics live here — window-shopping is free. <a href="#/premium">See what Premium includes</a>.</div>`}
+      ${buffRows}
+      ${premCosRows}
       <h3 class="store-h" id="achievementsSection">Achievements</h3>
-      ${achRows}
+      <h4 class="ach-tier">Guest achievements</h4>
+      ${guestAchRows}
+      <h4 class="ach-tier">Account achievements</h4>
+      ${acctTierLocked ? `<p class="small">🔒 Sign in to unlock this tier — accounts arrive at launch; tracking switches on when you sign in.</p>` : ""}
+      ${acctAchRows}
+      <h4 class="ach-tier">Premium achievements</h4>
+      ${premTierLocked ? `<p class="small">🔒 Premium members only — this tier tracks while Premium is active.</p>` : ""}
+      ${premAchRows}
     </div>`;
   $$("[data-perk]").forEach(wrap => {
     const btn = wrap.querySelector("button");
@@ -2881,6 +3205,7 @@ function renderStore(params) {
       const cur = loadBP();
       if (!def || cur.balance < def.price || !def.canBuy()) return;
       cur.balance -= def.price;
+      cur.totalSpent += def.price;
       saveBP(cur);
       def.buy();
       renderBPPill();
@@ -2894,6 +3219,7 @@ function renderStore(params) {
       const cur = loadBP();
       if (!item || cur.balance < item.price || cur.cosmetics.owned.includes(item.id) || !cosmeticAvailable(item)) return;
       cur.balance -= item.price;
+      cur.totalSpent += item.price;
       cur.cosmetics.owned.push(item.id);
       saveBP(cur);
       renderBPPill();
@@ -2907,6 +3233,51 @@ function renderStore(params) {
       const cur = loadBP();
       if (!item || !item.premiumFree || !isPremium() || cur.cosmetics.owned.includes(item.id)) return;
       cur.cosmetics.owned.push(item.id); // Premium claim: 0 BP, owned permanently
+      saveBP(cur);
+      renderBPPill();
+      renderStore();
+    });
+  });
+  $$("[data-buff]").forEach(wrap => {
+    const btn = wrap.querySelector("button");
+    if (btn) btn.addEventListener("click", () => {
+      const def = BUFF_DEFS.find(b => b.id === wrap.dataset.buff);
+      const cur = loadBP();
+      if (!def || !isPremium() || cur.balance < def.price) return;
+      if (buffCooldownUntil(cur, def) > Date.now()) return; // on cooldown — no button is rendered, but never trust the DOM
+      cur.balance -= def.price;
+      cur.totalSpent += def.price;
+      cur.stats.premStoreBuys += 1;
+      cur.buffs.lastBuy[def.id] = Date.now();
+      def.apply(cur); // hints apply touches the hint wallet; the rest mutate cur
+      saveBP(cur);
+      renderBPPill();
+      renderStore();
+    });
+  });
+  $$("[data-pcos]").forEach(wrap => {
+    const btn = wrap.querySelector("button");
+    if (btn) btn.addEventListener("click", () => {
+      const item = COSMETICS.find(c => c.id === wrap.dataset.pcos);
+      const cur = loadBP();
+      if (!item || !item.premiumStore || !isPremium() || cur.balance < item.price || cur.cosmetics.owned.includes(item.id)) return;
+      cur.balance -= item.price;
+      cur.totalSpent += item.price;
+      cur.stats.premStoreBuys += 1;
+      cur.cosmetics.owned.push(item.id);
+      saveBP(cur);
+      renderBPPill();
+      renderStore();
+    });
+  });
+  $$("[data-pclaim]").forEach(wrap => {
+    const btn = wrap.querySelector("button");
+    if (btn) btn.addEventListener("click", () => {
+      const item = COSMETICS.find(c => c.id === wrap.dataset.pclaim);
+      const cur = loadBP();
+      if (!item || !item.premiumFree || !isPremium() || cur.cosmetics.owned.includes(item.id)) return;
+      cur.cosmetics.owned.push(item.id); // Premium claim: 0 BP, owned permanently
+      cur.stats.premStoreBuys += 1;
       saveBP(cur);
       renderBPPill();
       renderStore();
@@ -2928,6 +3299,21 @@ function renderStore(params) {
     applyCosmetics();
     renderStore();
   }));
+  /* Buff cooldown countdowns tick while the Store is open (every
+     20s — the display granularity is minutes). The timer kills
+     itself as soon as no countdown element is in the document, so
+     navigating away cleans it up without a route hook. */
+  if (storeTickTimer) { clearInterval(storeTickTimer); storeTickTimer = null; }
+  if (document.querySelector("[data-cd-until]")) {
+    storeTickTimer = setInterval(() => {
+      const els = document.querySelectorAll("[data-cd-until]");
+      if (!els.length) { clearInterval(storeTickTimer); storeTickTimer = null; return; }
+      els.forEach(el => {
+        const left = Number(el.getAttribute("data-cd-until")) - Date.now();
+        el.textContent = left > 0 ? "Refreshes in " + fmtCountdown(left) : "Available now — reopen the Store";
+      });
+    }, 20000);
+  }
   /* Deep link from the Account popout: #/store?section=achievements
      lands on the Achievements section and scrolls it into view (the
      scroll call is guarded — jsdom doesn't implement scrollIntoView). */
