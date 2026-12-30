@@ -77,6 +77,86 @@ function isPremium() {
   return new URLSearchParams(q).get("premium") === "1";
 }
 
+/* ---------- per-puzzle play state (one attempt per puzzle, resumable) ----------
+   state.plays["<gameId>:<dateKey>"] = { finished, won, hintsUsed, ...game-specific }.
+   Written on every guess/pick/hint so a reload resumes exactly where the
+   player left off; a finished entry renders the finished view forever. */
+function getPlay(id, date) {
+  const s = loadState();
+  return (s.plays && s.plays[id + ":" + date]) || null;
+}
+function setPlay(id, date, play) {
+  const s = loadState();
+  if (!s.plays) s.plays = {};
+  s.plays[id + ":" + date] = play;
+  saveState(s);
+}
+/* Results recorded before play-state existed (streak store only). */
+function legacyResult(id, date) { return gameState(id).results[date] || null; }
+function hintsLine(n) { return n > 0 ? `\nHints used: ${n}` : ""; }
+
+/* ---------- hint wallet ----------
+   Standard: 3 hints, refilling back to 3 every 14 days from `anchor`.
+   Premium (?premium=1): a separate 3-per-calendar-day balance (`prem`/`premDay`);
+   the standard balance is never touched while Premium is on, and vice versa. */
+const WKEY = "checkball_hints_v1";
+function addDaysKey(key, n) {
+  const [y, m, d] = key.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + n));
+  return dt.getUTCFullYear() + "-" + String(dt.getUTCMonth() + 1).padStart(2, "0") + "-" + String(dt.getUTCDate()).padStart(2, "0");
+}
+function currentWallet() {
+  let w = null;
+  try { w = JSON.parse(localStorage.getItem(WKEY)); } catch (e) {}
+  if (!w || typeof w !== "object" || typeof w.std !== "number" || !w.anchor) {
+    w = { std: 3, anchor: todayKey(), premDay: null, prem: 3 };
+    localStorage.setItem(WKEY, JSON.stringify(w));
+  }
+  let dirty = false;
+  const today = todayKey();
+  const elapsed = dayNumber(today) - dayNumber(w.anchor);
+  if (elapsed >= 14) {
+    w.std = 3;
+    w.anchor = addDaysKey(w.anchor, Math.floor(elapsed / 14) * 14);
+    dirty = true;
+  } else if (elapsed < 0) { w.anchor = today; dirty = true; }
+  if (typeof w.prem !== "number") { w.prem = 3; dirty = true; }
+  const premium = isPremium();
+  if (premium && w.premDay !== today) { w.prem = 3; w.premDay = today; dirty = true; }
+  if (dirty) localStorage.setItem(WKEY, JSON.stringify(w));
+  return { w, premium, balance: premium ? w.prem : w.std, nextRefill: addDaysKey(w.anchor, 14) };
+}
+function hintInfo() { const c = currentWallet(); return { balance: c.balance, premium: c.premium, nextRefill: c.nextRefill }; }
+function spendHint() {
+  const c = currentWallet();
+  if (c.balance <= 0) return false;
+  if (c.premium) c.w.prem -= 1; else c.w.std -= 1;
+  localStorage.setItem(WKEY, JSON.stringify(c.w));
+  renderHintPill();
+  return true;
+}
+function renderHintPill() { const el = $("#hintTotal"); if (el) el.textContent = hintInfo().balance; }
+function hintBarHTML(btnId, label, unavailable) {
+  const info = hintInfo();
+  let note = unavailable || "";
+  if (!note && info.balance <= 0) {
+    note = info.premium
+      ? "Out of hints — Premium hints reset to 3 tomorrow."
+      : `Out of hints — free hints refill to 3 on ${fmtDate(info.nextRefill)}. Premium members get 3 hints every day.`;
+  }
+  const disabled = !!unavailable || info.balance <= 0;
+  return `<div class="hint-bar"><span class="hint-bal">💡 ${info.balance} hint${info.balance === 1 ? "" : "s"} left${info.premium ? " · Premium daily" : ""}</span>
+    <button type="button" class="btn ghost" id="${btnId}" ${disabled ? "disabled" : ""}>${label}</button>
+    ${note ? `<span class="small">${esc(note)}</span>` : ""}</div>`;
+}
+/* Trade Tree blank hint: first letters + word/letter counts — a nudge, not the name. */
+function blankHintText(answer) {
+  const words = String(answer).trim().split(/\s+/);
+  const initials = words.map(w => w[0].toUpperCase()).join(" · ");
+  const letters = String(answer).replace(/[^A-Za-zÀ-ÿ]/g, "").length;
+  return `Starts with ${initials} — ${words.length} word${words.length > 1 ? "s" : ""}, ${letters} letters.`;
+}
+
 /* ---------- modal / share ---------- */
 function showModal(html) { const m = $("#modal"); m.innerHTML = `<div class="modal-card">${html}</div>`; m.classList.remove("hidden"); }
 function hideModal() { $("#modal").classList.add("hidden"); }
@@ -109,6 +189,7 @@ async function route() {
   hideModal();
   const { parts, params } = parseRoute();
   renderStreakPill();
+  renderHintPill();
   try {
     if (parts.length === 0) return renderHome();
     if (parts[0] === "game") return renderGame(parts[1], params);
@@ -132,9 +213,11 @@ async function renderHome() {
   const key = todayKey();
   const cards = GAMES.map(g => {
     const st = gameState(g.id);
-    const played = st.results[key];
+    const play = getPlay(g.id, key);
+    const played = st.results[key] || (play && play.finished ? { won: !!play.won } : null);
     const tags = [`<span class="tag ${g.sunday ? "sunday" : "hot"}">${g.sunday ? "Sunday feature" : "Daily"}</span>`];
     if (played) tags.push(`<span class="tag done">${played.won ? "Solved today ✓" : "Played today"}</span>`);
+    else if (play) tags.push(`<span class="tag">In progress</span>`);
     if (st.streak > 0) tags.push(`<span class="tag">🔥 ${st.streak}</span>`);
     return `<button class="game-card" onclick="location.hash='#/game/${g.id}'">
       <span class="gc-icon">${g.icon}</span><h3>${g.name}</h3><p>${g.desc}</p>
@@ -199,21 +282,30 @@ async function gameShotChart(date, archive) {
   const g = GAMES[0];
   const data = await loadData("shots");
   const pz = puzzleForDate(data.puzzles, date);
-  const prior = gameState("shotchart").results[date];
-  let guesses = [], finished = false, won = false;
   const MAX = 6;
   const nameList = [...new Set(data.puzzles.map(p => p.player))];
+  let guesses = [], wrong = 0, bonus = 0, finished = false, won = false, hintsUsed = 0, legacySummary = null;
+  const play = getPlay("shotchart", date);
+  if (play) {
+    guesses = play.guesses || []; wrong = play.wrong || 0; bonus = play.bonus || 0;
+    finished = !!play.finished; won = !!play.won; hintsUsed = play.hintsUsed || 0;
+  } else {
+    const prior = legacyResult("shotchart", date);
+    if (prior) { finished = true; won = prior.won; legacySummary = prior.summary; guesses = Array(won ? 3 : MAX).fill("·"); wrong = won ? 2 : MAX; }
+  }
+  function save() { setPlay("shotchart", date, { guesses, wrong, bonus, finished, won, hintsUsed }); }
+  function unlocked() { return Math.min(4, wrong + bonus); }
 
   function hintsHTML() {
     const rows = [];
-    const unlocked = guesses.length; // wrong guesses so far
-    const seasonRow = `<div class="hint-row ${unlocked >= 1 || finished ? "" : "locked"}"><span class="hint-k">Season</span><span>${unlocked >= 1 || finished ? esc(pz.season) + " · " + esc(pz.team) : "Locked — miss a guess to reveal"}</span></div>`;
+    const u = unlocked();
+    const seasonRow = `<div class="hint-row ${u >= 1 || finished ? "" : "locked"}"><span class="hint-k">Season</span><span>${u >= 1 || finished ? esc(pz.season) + " · " + esc(pz.team) : "Locked — miss a guess to reveal"}</span></div>`;
     const st = pz.stats || {};
     const statLine = st.PTS ? `${st.PTS} PTS · ${st.TRB} REB · ${st.AST} AST · ${st["FG%"]} FG% · ${st["3P%"]} 3P% · ${st.MP} MPG` : "—";
-    const statsRow = `<div class="hint-row ${unlocked >= 2 || finished ? "" : "locked"}"><span class="hint-k">Stat line</span><span>${unlocked >= 2 || finished ? esc(statLine) : "Locked"}</span></div>`;
-    const accRow = `<div class="hint-row ${unlocked >= 3 || finished ? "" : "locked"}"><span class="hint-k">That year</span><span>${unlocked >= 3 || finished ? esc(pz.accolades.join(" · ")) : "Locked"}</span></div>`;
+    const statsRow = `<div class="hint-row ${u >= 2 || finished ? "" : "locked"}"><span class="hint-k">Stat line</span><span>${u >= 2 || finished ? esc(statLine) : "Locked"}</span></div>`;
+    const accRow = `<div class="hint-row ${u >= 3 || finished ? "" : "locked"}"><span class="hint-k">That year</span><span>${u >= 3 || finished ? esc(pz.accolades.join(" · ")) : "Locked"}</span></div>`;
     let sil;
-    if (!(unlocked >= 4 || finished)) {
+    if (!(u >= 4 || finished)) {
       sil = "Locked";
     } else if (finished && pz.portrait) {
       sil = `<img src="${esc(psrc(pz.portrait))}" alt="${esc(pz.player)}" style="height:170px">`;
@@ -222,9 +314,23 @@ async function gameShotChart(date, archive) {
     } else {
       sil = `No era portrait on file — bonus hint: he did this for the ${esc(pz.team)}.`;
     }
-    const silRow = `<div class="hint-row ${unlocked >= 4 || finished ? "" : "locked"}"><span class="hint-k">Silhouette</span><span>${sil}</span></div>`;
+    const silRow = `<div class="hint-row ${u >= 4 || finished ? "" : "locked"}"><span class="hint-k">Silhouette</span><span>${sil}</span></div>`;
     rows.push(seasonRow, statsRow, accRow, silRow);
     return rows.join("");
+  }
+  function resultHTML() {
+    const line = won ? `Solved in ${guesses.length}/6` : `It was ${pz.player}`;
+    return `<div class="result-hero"><p class="big">${won ? "🎯 " + line : "🚫 " + line}</p>
+      <p class="sub">${esc(pz.player)} · ${esc(pz.season)} ${esc(pz.team)} — ${pz.shots.length.toLocaleString()} real shot attempts.
+      ${pz.stats && pz.stats.PTS ? `Averaged ${pz.stats.PTS} points that season.` : ""}</p>
+      ${hintsUsed ? `<p class="sub">💡 Hints used: ${hintsUsed}</p>` : ""}</div>
+      <div class="row-flex center" style="justify-content:center">
+        <button class="btn" id="scShare">Share result</button>
+        <a class="btn ghost" href="#/">All games</a></div>`;
+  }
+  function shareText() {
+    if (legacySummary) return legacySummary;
+    return `${won ? "🎯 Solved in " + guesses.length + "/6" : "🚫 No good today"} — ${"🟧".repeat(Math.max(0, MAX - guesses.length))}${"⬛".repeat(guesses.length)}${hintsLine(hintsUsed)}`;
   }
   function render(msg, msgCls) {
     view.innerHTML = gameShell(g, date, archive, `
@@ -237,28 +343,26 @@ async function gameShotChart(date, archive) {
         <datalist id="scNames">${nameList.map(n => `<option value="${esc(n)}">`).join("")}</datalist>
         <button class="btn" type="submit">Guess (${guesses.length}/${MAX})</button>
       </form>
+      ${hintBarHTML("scHint", "💡 Use hint — unlock the next layer", unlocked() >= 4 ? "Every hint layer is already unlocked." : "")}
       <p class="feedback ${msgCls || ""}">${esc(msg || "")}</p>`}
     `);
     const form = $("#scForm");
     if (form) form.addEventListener("submit", e => { e.preventDefault(); submitGuess(); });
+    const hb = $("#scHint");
+    if (hb) hb.addEventListener("click", () => {
+      if (!spendHint()) return;
+      bonus++; hintsUsed++; save();
+      render("Hint spent — a new layer is unlocked below.", "good");
+    });
+    const sh = $("#scShare");
+    if (sh) sh.addEventListener("click", () => showModal(`<h3 style="margin-top:0">Share</h3>` + shareBlock("Shot Chart", date, shareText())));
     const inp = $("#scGuess"); if (inp) inp.focus();
-  }
-  function resultHTML() {
-    const line = won ? `Solved in ${guesses.length}/6` : `It was ${pz.player}`;
-    return `<div class="result-hero"><p class="big">${won ? "🎯 " + line : "🚫 " + line}</p>
-      <p class="sub">${esc(pz.player)} · ${esc(pz.season)} ${esc(pz.team)} — ${pz.shots.length.toLocaleString()} real shot attempts.
-      ${pz.stats && pz.stats.PTS ? `Averaged ${pz.stats.PTS} points that season.` : ""}</p></div>
-      <div class="row-flex center" style="justify-content:center">
-        <button class="btn" id="scShare">Share result</button>
-        <a class="btn ghost" href="#/">All games</a></div>`;
   }
   function finish(didWin) {
     finished = true; won = didWin;
     if (!archive) recordResult("shotchart", date, didWin, `Shot Chart: ${didWin ? "solved in " + guesses.length + "/6" : "missed"} (${pz.player}, ${pz.season})`);
+    save();
     render();
-    const sh = $("#scShare");
-    if (sh) sh.addEventListener("click", () => showModal(`<h3 style="margin-top:0">Share</h3>` + shareBlock("Shot Chart", date,
-      `${won ? "🎯 Solved in " + guesses.length + "/6" : "🚫 No good today"} — ${"🟧".repeat(Math.max(0, MAX - guesses.length))}${"⬛".repeat(guesses.length)}`)));
   }
   function submitGuess() {
     const v = ($("#scGuess").value || "").trim();
@@ -266,16 +370,14 @@ async function gameShotChart(date, archive) {
     const norm = s => s.toLowerCase().replace(/[^a-z ]/g, "").trim();
     const lastName = pz.player.split(" ").slice(-1)[0];
     if (norm(v) === norm(pz.player) || norm(v) === norm(lastName)) { guesses.push(v); return finish(true); }
-    guesses.push(v);
+    guesses.push(v); wrong++;
     if (guesses.length >= MAX) return finish(false);
-    render(`Not ${v}. Hint ${guesses.length} unlocked below.`, "bad");
+    save();
+    render(`Not ${v}. Hint ${unlocked()} unlocked below.`, "bad");
   }
-  if (prior && !archive) {
-    finished = true; won = prior.won; guesses = Array(won ? 3 : MAX).fill("·");
-    render();
-    const sh = $("#scShare"); if (sh) sh.addEventListener("click", () => showModal(`<h3 style="margin-top:0">Share</h3>` + shareBlock("Shot Chart", date, prior.summary)));
-  } else render();
+  render();
 }
+
 "use strict";
 /* ================= STAT TWIN ================= */
 function simFromVecs(a, b) {
@@ -301,7 +403,20 @@ async function gameTwin(date, archive) {
   const pz = puzzleForDate(bank, date);
   const anchor = players[pz.anchor];
   const twin = players[pz.twin];
-  let mode = "mc", done = false, outcomeText = "";
+  let mode = "mc", done = false, outcomeText = "", hintsUsed = 0, won = false;
+  let pickedCand = null, pickedIdx = null, elim = [], hardHints = 0;
+  const play = getPlay("twin", date);
+  if (play) {
+    mode = play.mode || "mc"; done = !!play.finished; won = !!play.won;
+    outcomeText = play.outcomeText || ""; hintsUsed = play.hintsUsed || 0;
+    pickedCand = play.pickedCand != null ? play.pickedCand : null;
+    pickedIdx = play.pickedIdx != null ? play.pickedIdx : null;
+    elim = play.elim || []; hardHints = play.hardHints || 0;
+  } else {
+    const prior = legacyResult("twin", date);
+    if (prior) { done = true; won = prior.won; outcomeText = prior.summary; }
+  }
+  function save() { setPlay("twin", date, { mode, finished: done, won, outcomeText, hintsUsed, pickedCand, pickedIdx, elim, hardHints }); }
 
   function anchorCard() {
     const av = anchor.portrait
@@ -322,39 +437,65 @@ async function gameTwin(date, archive) {
       <span class="tag ${rotation === "current" ? "hot" : ""}">${rotation === "current" ? "Current-season twins" : "Multi-era twins"}</span></div>`;
     if (done) {
       body += `<div class="result-hero"><p class="big">👥 The twin: ${esc(twin.name)}</p>
-        <p class="sub">${esc(anchor.name)} (${esc(anchor.season)}) ↔ ${esc(twin.name)} (${esc(twin.season)}, ${esc(twin.team)}) — similarity <b>${pz.trueSim.toFixed(1)}%</b> by our model.<br>${outcomeText}</p></div>
+        <p class="sub">${esc(anchor.name)} (${esc(anchor.season)}) ↔ ${esc(twin.name)} (${esc(twin.season)}, ${esc(twin.team)}) — similarity <b>${pz.trueSim.toFixed(1)}%</b> by our model.<br>${outcomeText}</p>
+        ${hintsUsed ? `<p class="sub">💡 Hints used: ${hintsUsed}</p>` : ""}</div>
         <div class="row-flex" style="justify-content:center"><button class="btn" id="twShare">Share result</button><a class="btn ghost" href="#/">All games</a></div>
         <p class="small mt">Method: each season is converted to percentile ranks (scoring, rebounding, playmaking, defence, efficiency, minutes) against its own league, then compared — so pace and three-point inflation across eras don't decide the match. Scores are ours, computed from Basketball-Reference season stats.</p>`;
     } else if (mode === "mc") {
-      const cands = pz.candidates.map(ci => ({ p: players[ci.idx], sim: ci.sim }));
-      body += `<div class="options-grid">${cands.map((c, i) => `
-        <button class="option-btn" data-cand="${i}">
+      const cands = pz.candidates.map(ci => ({ p: players[ci.idx], sim: ci.sim, idx: ci.idx }));
+      body += `<div class="options-grid">${cands.map((c, i) => elim.includes(c.idx)
+        ? `<button class="option-btn eliminated" data-cand="${i}" disabled>
+            <span class="opt-name">${esc(c.p.name)}</span>
+            <span class="opt-sub">Eliminated by hint</span>
+          </button>`
+        : `<button class="option-btn" data-cand="${i}">
           <span class="opt-name">${esc(c.p.name)}</span>
           <span class="opt-sub">${esc(c.p.season)} · ${esc(c.p.team)} · ${esc(c.p.pos)}<br>${esc(statMini(c.p))}</span>
         </button>`).join("")}</div>
+        ${hintBarHTML("twHint", "💡 Use hint — eliminate one candidate",
+          cands.filter(c => c.idx !== pz.twin && !elim.includes(c.idx)).length <= 1 ? "Only one wrong candidate left — no more eliminations." : "")}
         <p class="small">One pick. Who is ${esc(anchor.name)}'s statistical twin?</p>`;
     } else {
-      body += `<input class="guess-input" id="twSearch" placeholder="Search any player-season in the dataset…" autocomplete="off" style="width:100%">
+      body += `${hardHints >= 1 ? `<div class="hint-row" style="margin-bottom:8px"><span class="hint-k">Hint</span><span>The twin played for <b>${esc(twin.team)}</b> (${esc(twin.season)}).</span></div>` : ""}
+        ${hardHints >= 2 ? `<div class="hint-row" style="margin-bottom:8px"><span class="hint-k">Hint</span><span>The twin is a <b>${esc(twin.pos)}</b>.</span></div>` : ""}
+        ${hintBarHTML("twHint", hardHints === 0 ? "💡 Use hint — reveal the twin's team" : "💡 Use hint — reveal the twin's position",
+          hardHints >= 2 ? "Both hard-mode hints are revealed." : "")}
+        <input class="guess-input" id="twSearch" placeholder="Search any player-season in the dataset…" autocomplete="off" style="width:100%">
         <div class="search-list mt" id="twList"></div>
         <p class="small mt">Pick any player-season. You're scored on how close your pick's similarity is to the true twin's.</p>`;
     }
     view.innerHTML = gameShell(g, date, archive, body);
-    $("#tabMc").addEventListener("click", () => { mode = "mc"; render(); });
-    $("#tabHard").addEventListener("click", () => { mode = "hard"; render(); });
+    $("#tabMc").addEventListener("click", () => { mode = "mc"; save(); render(); });
+    $("#tabHard").addEventListener("click", () => { mode = "hard"; save(); render(); });
     if (done) {
-      $("#twShare").addEventListener("click", () => showModal(`<h3 style="margin-top:0">Share</h3>` + shareBlock("Stat Twin", date, outcomeText)));
+      $("#twShare").addEventListener("click", () => showModal(`<h3 style="margin-top:0">Share</h3>` + shareBlock("Stat Twin", date, outcomeText + hintsLine(hintsUsed))));
       return;
     }
+    const hb = $("#twHint");
+    if (hb) hb.addEventListener("click", () => {
+      if (!spendHint()) return;
+      hintsUsed++;
+      if (mode === "mc") {
+        const target = pz.candidates.find(c => c.idx !== pz.twin && !elim.includes(c.idx));
+        if (target) elim.push(target.idx);
+      } else {
+        hardHints++;
+      }
+      save();
+      render();
+    });
     if (mode === "mc") {
       $$(".option-btn").forEach(btn => btn.addEventListener("click", () => {
         const c = pz.candidates[Number(btn.dataset.cand)];
+        if (elim.includes(c.idx)) return;
         const picked = players[c.idx];
         const correct = c.idx === pz.twin;
-        done = true;
+        done = true; won = correct; pickedCand = c.idx;
         outcomeText = correct
           ? `Nailed it — ${esc(picked.name)} is the twin at ${c.sim.toFixed(1)}%.`
           : `You picked ${esc(picked.name)} (${c.sim.toFixed(1)}% match) — close, but not the twin.`;
         if (!archive) recordResult("twin", date, correct, `Stat Twin (${rotation}): ${correct ? "found" : "missed"} ${twin.name} ${twin.season} — ${pz.trueSim.toFixed(1)}%`);
+        save();
         render();
       }));
     } else {
@@ -370,11 +511,12 @@ async function gameTwin(date, archive) {
         const pick = players[i];
         const simPick = simFromVecs(anchor.vec, pick.vec);
         const pts = i === pz.twin ? 100 : Math.round((simPick / pz.trueSim) * 100);
-        done = true;
+        done = true; won = pts >= 90; pickedIdx = i;
         outcomeText = i === pz.twin
           ? `Perfect — you found the twin exactly. Score 100/100.`
           : `Your pick ${esc(pick.name)} (${esc(pick.season)}) scores ${simPick.toFixed(1)}% — worth ${pts}/100 against the true twin's ${pz.trueSim.toFixed(1)}%.`;
         if (!archive) recordResult("twin", date, pts >= 90, `Stat Twin hard (${rotation}): scored ${pts}/100 (twin: ${twin.name} ${twin.season})`);
+        save();
         render();
       }
       search.addEventListener("input", () => drawList(search.value));
@@ -411,8 +553,23 @@ async function gameThatGame(date, archive) {
   const g = GAMES[1];
   const data = await loadData("games");
   const pz = puzzleForDate(data.games, date);
-  let guesses = [], finished = false, won = false, showWP = false;
   const MAX = 5;
+  let guesses = [], finished = false, won = false, showWP = false, facts = 0, hintsUsed = 0, legacySummary = null;
+  const play = getPlay("thatgame", date);
+  if (play) {
+    guesses = play.guesses || []; finished = !!play.finished; won = !!play.won;
+    facts = play.facts || 0; hintsUsed = play.hintsUsed || 0;
+  } else {
+    const prior = legacyResult("thatgame", date);
+    if (prior) { finished = true; won = prior.won; legacySummary = prior.summary; guesses = won ? [pz.id] : Array(MAX).fill("·"); }
+  }
+  function save() { setPlay("thatgame", date, { guesses, finished, won, facts, hintsUsed }); }
+  const winTeam = pz.finalHome > pz.finalAway ? pz.home : pz.away;
+  const loseTeam = pz.finalHome > pz.finalAway ? pz.away : pz.home;
+  const FACTS = [
+    `The winner: <b>${esc(winTeam)}</b> took this game.`,
+    `The other team on the floor: <b>${esc(loseTeam)}</b>.`,
+  ];
   function cluesHTML() {
     const u = guesses.length;
     const rows = [
@@ -423,6 +580,10 @@ async function gameThatGame(date, archive) {
     ];
     return rows.map(([k, v]) => `<div class="hint-row ${v ? "" : "locked"}"><span class="hint-k">${k}</span><span>${v ? esc(v) : "Locked — miss a guess to reveal"}</span></div>`).join("");
   }
+  function shareText() {
+    if (legacySummary) return legacySummary;
+    return `${won ? "📈 Got it in " + guesses.length + "/5" : "📉 Missed it"} — ${pz.label}${hintsLine(hintsUsed)}`;
+  }
   function render(msg, cls) {
     view.innerHTML = gameShell(g, date, archive, `
       <div class="court-wrap">${chartSVG(showWP ? pz.wp : pz.margin, showWP)}</div>
@@ -431,21 +592,29 @@ async function gameThatGame(date, archive) {
         <span class="small">Two anonymous teams. One unforgettable night.</span></div>
       ${guessDots(guesses.length, MAX, won)}
       <div class="hint-stack">${cluesHTML()}</div>
+      ${facts ? `<div class="hint-stack">${Array.from({ length: facts }, (_, i) => `<div class="hint-row"><span class="hint-k">Hint</span><span>${FACTS[i]}</span></div>`).join("")}</div>` : ""}
       ${finished ? `
       <div class="result-hero"><p class="big">${won ? "📈 Called it!" : "📉 It was…"}</p>
-      <p class="sub"><b>${esc(pz.label)}</b><br>Final: ${esc(pz.away)} ${pz.finalAway} @ ${esc(pz.home)} ${pz.finalHome}. ${esc(pz.stakes)}</p></div>
+      <p class="sub"><b>${esc(pz.label)}</b><br>Final: ${esc(pz.away)} ${pz.finalAway} @ ${esc(pz.home)} ${pz.finalHome}. ${esc(pz.stakes)}</p>
+      ${hintsUsed ? `<p class="sub">💡 Hints used: ${hintsUsed}</p>` : ""}</div>
       <div class="row-flex" style="justify-content:center"><button class="btn" id="tgShare">Share result</button><a class="btn ghost" href="#/">All games</a></div>`
       : `
+      ${hintBarHTML("tgHint", "💡 Use hint — reveal a team", facts >= FACTS.length ? "Both team hints are already revealed." : "")}
       <input class="guess-input" id="tgSearch" placeholder="Search the candidate games…" autocomplete="off" style="width:100%">
       <div class="search-list mt" id="tgList"></div>
       <p class="feedback ${cls || ""}">${esc(msg || "")}</p>`}
     `);
     $("#tgToggle").addEventListener("click", () => { showWP = !showWP; render(); });
     if (finished) {
-      $("#tgShare").addEventListener("click", () => showModal(`<h3 style="margin-top:0">Share</h3>` + shareBlock("Name That Game", date,
-        `${won ? "📈 Got it in " + guesses.length + "/5" : "📉 Missed it"} — ${pz.label}`)));
+      $("#tgShare").addEventListener("click", () => showModal(`<h3 style="margin-top:0">Share</h3>` + shareBlock("Name That Game", date, shareText())));
       return;
     }
+    const hb = $("#tgHint");
+    if (hb) hb.addEventListener("click", () => {
+      if (!spendHint()) return;
+      facts++; hintsUsed++; save();
+      render("Hint spent — a team is on the board above.", "good");
+    });
     const list = $("#tgList"), search = $("#tgSearch");
     function draw(q) {
       const items = data.games.filter(x => !q || x.shortLabel.toLowerCase().includes(q.toLowerCase()));
@@ -456,6 +625,7 @@ async function gameThatGame(date, archive) {
       if (id === pz.id) { guesses.push(id); won = true; finished = true; }
       else { guesses.push(id); if (guesses.length >= MAX) { finished = true; } }
       if (finished && !archive) recordResult("thatgame", date, won, `Name That Game: ${won ? "got it in " + guesses.length + "/5" : "missed"} (${pz.label})`);
+      save();
       render(finished ? "" : "Not that game. A new clue is on the board.", "bad");
     }
     search.addEventListener("input", () => draw(search.value));
@@ -470,8 +640,27 @@ async function gameRunnerUp(date, archive) {
   const data = await loadData("runnerup");
   const pz = puzzleForDate(data.puzzles, date);
   let stage = 0, won2 = false, won3 = false; // stage 0: guess 2nd; 1: bonus 3rd; 2: done
+  let pick2 = null, pick3 = null, elim2 = [], elim3 = [], hintsUsed = 0;
+  const play = getPlay("runnerup", date);
+  if (play) {
+    stage = play.stage || 0; won2 = !!play.won2; won3 = !!play.won3;
+    pick2 = play.pick2 != null ? play.pick2 : null; pick3 = play.pick3 != null ? play.pick3 : null;
+    elim2 = play.elim2 || []; elim3 = play.elim3 || []; hintsUsed = play.hintsUsed || 0;
+  } else {
+    const prior = legacyResult("runnerup", date);
+    if (prior) {
+      stage = 2;
+      won2 = /2nd ✓/.test(prior.summary);
+      won3 = /, 3rd ✓/.test(prior.summary);
+    }
+  }
+  function save() { setPlay("runnerup", date, { stage, won2, won3, pick2, pick3, elim2, elim3, hintsUsed, finished: stage === 2, won: won2 }); }
   const opts2 = seededShuffle([pz.second, pz.third, pz.field[3], pz.field[4]].filter(Boolean), date + "ru2");
   const opts3 = seededShuffle(pz.field.slice(2, 5), date + "ru3");
+  function optBtn(o, elim, sub) {
+    if (elim.includes(o.player)) return `<button class="option-btn eliminated" disabled><span class="opt-name">${esc(o.player)}</span><span class="opt-sub">Eliminated by hint</span></button>`;
+    return `<button class="option-btn" data-p="${esc(o.player)}"><span class="opt-name">${esc(o.player)}</span>${sub ? `<span class="opt-sub">${sub}</span>` : ""}</button>`;
+  }
   function render() {
     let body = `
       <div class="panel" style="background:var(--bg2)"><div class="anchor-flex">
@@ -481,29 +670,55 @@ async function gameRunnerUp(date, archive) {
           <div class="small">…but who finished <b>second</b>?</div>
         </div></div></div>`;
     if (stage === 0) {
-      body += `<div class="options-grid">${opts2.map((o, i) => `<button class="option-btn" data-i="${i}"><span class="opt-name">${esc(o.player)}</span><span class="opt-sub">Vote share: hidden until you pick</span></button>`).join("")}</div>`;
+      body += `<div class="options-grid">${opts2.map(o => optBtn(o, elim2, "Vote share: hidden until you pick")).join("")}</div>
+        ${hintBarHTML("ruHint", "💡 Use hint — eliminate one option",
+          opts2.filter(o => o.player !== pz.second.player && !elim2.includes(o.player)).length <= 1 ? "Only one wrong option left — no more eliminations." : "")}`;
     } else {
       body += `<p class="feedback ${won2 ? "good" : "bad"} mt">${won2 ? `✓ Second was ${esc(pz.second.player)} (${pz.second.share} share).` : `✗ Second was ${esc(pz.second.player)} (${pz.second.share} share) — you picked wrong.`}</p>`;
       if (stage === 1) {
         body += `<p class="mt"><b>Bonus:</b> who finished third?</p>
-          <div class="options-grid">${opts3.map((o, i) => `<button class="option-btn" data-i="${i}"><span class="opt-name">${esc(o.player)}</span></button>`).join("")}</div>`;
+          <div class="options-grid">${opts3.map(o => optBtn(o, elim3, "")).join("")}</div>
+          ${hintBarHTML("ruHint", "💡 Use hint — eliminate one option",
+            opts3.filter(o => o.player !== pz.third.player && !elim3.includes(o.player)).length <= 1 ? "Only one wrong option left — no more eliminations." : "")}`;
       } else {
         body += `<p class="feedback ${won3 ? "good" : "bad"}">${won3 ? `✓ Third was ${esc(pz.third.player)}. Full podium.` : `✗ Third was ${esc(pz.third.player)}.`}</p>
         <div class="result-hero"><p class="big">${won2 ? "🥈 Runner-Up found" : "🥈 Not this time"}</p>
-        <p class="sub">${esc(pz.season)} ${esc(pz.award)}: 1. ${esc(pz.winner.player)} · 2. ${esc(pz.second.player)} · 3. ${esc(pz.third.player)}</p></div>
+        <p class="sub">${esc(pz.season)} ${esc(pz.award)}: 1. ${esc(pz.winner.player)} · 2. ${esc(pz.second.player)} · 3. ${esc(pz.third.player)}</p>
+        ${hintsUsed ? `<p class="sub">💡 Hints used: ${hintsUsed}</p>` : ""}</div>
         <div class="row-flex" style="justify-content:center"><button class="btn" id="ruShare">Share result</button><a class="btn ghost" href="#/">All games</a></div>`;
       }
     }
     view.innerHTML = gameShell(g, date, archive, body);
+    const hb = $("#ruHint");
+    if (hb) hb.addEventListener("click", () => {
+      if (!spendHint()) return;
+      hintsUsed++;
+      if (stage === 0) {
+        const t = opts2.find(o => o.player !== pz.second.player && !elim2.includes(o.player));
+        if (t) elim2.push(t.player);
+      } else if (stage === 1) {
+        const t = opts3.find(o => o.player !== pz.third.player && !elim3.includes(o.player));
+        if (t) elim3.push(t.player);
+      }
+      save();
+      render();
+    });
     if (stage === 0) $$(".option-btn").forEach(b => b.addEventListener("click", () => {
-      won2 = opts2[Number(b.dataset.i)].player === pz.second.player; stage = 1; render();
-    }));
-    else if (stage === 1) $$(".option-btn").forEach(b => b.addEventListener("click", () => {
-      won3 = opts3[Number(b.dataset.i)].player === pz.third.player; stage = 2;
-      if (!archive) recordResult("runnerup", date, won2, `Runner-Up ${pz.season} ${pz.award}: 2nd ${won2 ? "✓" : "✗"}${won3 ? ", 3rd ✓" : ""}`);
+      if (b.disabled) return;
+      pick2 = b.dataset.p;
+      won2 = pick2 === pz.second.player; stage = 1;
+      save();
       render();
     }));
-    else { const sh = $("#ruShare"); if (sh) sh.addEventListener("click", () => showModal(`<h3 style="margin-top:0">Share</h3>` + shareBlock("Runner-Up", date, `🥈 ${pz.season} ${pz.award} — 2nd: ${won2 ? "✓" : "✗"} · 3rd: ${won3 ? "✓" : "✗"}`))); }
+    else if (stage === 1) $$(".option-btn").forEach(b => b.addEventListener("click", () => {
+      if (b.disabled) return;
+      pick3 = b.dataset.p;
+      won3 = pick3 === pz.third.player; stage = 2;
+      if (!archive) recordResult("runnerup", date, won2, `Runner-Up ${pz.season} ${pz.award}: 2nd ${won2 ? "✓" : "✗"}${won3 ? ", 3rd ✓" : ""}`);
+      save();
+      render();
+    }));
+    else { const sh = $("#ruShare"); if (sh) sh.addEventListener("click", () => showModal(`<h3 style="margin-top:0">Share</h3>` + shareBlock("Runner-Up", date, `🥈 ${pz.season} ${pz.award} — 2nd: ${won2 ? "✓" : "✗"} · 3rd: ${won3 ? "✓" : "✗"}${hintsLine(hintsUsed)}`))); }
   }
   render();
 }
@@ -534,13 +749,35 @@ async function gameTree(date, archive) {
   const data = await loadData("trees");
   const tree = data.trees[weekIndex(date) % data.trees.length];
   const isSunday = new Date(date + "T12:00:00").getDay() === 0;
-  let checked = false, score = 0, blanks = 0;
+  const totalBlanks = tree.nodes.filter(n => n.type === "blank").length;
+  let checked = false, score = 0, blanks = totalBlanks;
+  let sel = {}, hinted = {}, hintsUsed = 0, legacySummary = null;
+  const play = getPlay("tree", date);
+  if (play) {
+    checked = !!play.checked; score = play.score || 0;
+    sel = play.sel || {}; hinted = play.hinted || {}; hintsUsed = play.hintsUsed || 0;
+  } else {
+    const prior = legacyResult("tree", date);
+    if (prior) {
+      checked = true; legacySummary = prior.summary;
+      const m = prior.summary.match(/(\d+)\/(\d+) links/);
+      score = m ? Number(m[1]) : 0;
+    }
+  }
+  function save() { setPlay("tree", date, { sel, checked, score, hinted, hintsUsed, finished: checked, won: checked && score === totalBlanks }); }
   function render() {
-    blanks = tree.nodes.filter(n => n.type === "blank").length;
+    blanks = totalBlanks;
     const hide = checked ? [] : tree.nodes.filter(n => n.type === "blank").map(n => n.answer);
     const tx = t => redactNames(t, hide);
+    const info = hintInfo();
     let body = isSunday ? "" : `<p class="small mb">🌳 Trade Tree is the Sunday feature — you're playing this week's tree in free play.</p>`;
-    body += `<h3 style="margin:4px 0">${esc(tx(tree.title))}</h3><p class="small">${esc(tx(tree.intro))}</p><div class="tree-chain">`;
+    body += `<h3 style="margin:4px 0">${esc(tx(tree.title))}</h3><p class="small">${esc(tx(tree.intro))}</p>`;
+    if (!checked) {
+      body += `<div class="hint-bar"><span class="hint-bal">💡 ${info.balance} hint${info.balance === 1 ? "" : "s"} left${info.premium ? " · Premium daily" : ""}</span>
+        <span class="small">Spend 1 hint on any blank below to reveal its first letters and length.</span>
+        ${info.balance <= 0 ? `<span class="small">${info.premium ? "Out of hints — Premium hints reset to 3 tomorrow." : `Out of hints — free hints refill to 3 on ${fmtDate(info.nextRefill)}. Premium members get 3 hints every day.`}</span>` : ""}</div>`;
+    }
+    body += `<div class="tree-chain">`;
     tree.nodes.forEach((n, i) => {
       if (i > 0) body += `<div class="tree-link"></div>`;
       if (n.type === "fixed") {
@@ -548,35 +785,54 @@ async function gameTree(date, archive) {
         const note = tx(!checked && n.teaserNote ? n.teaserNote : n.note);
         body += `<div class="tree-node"><div class="tn-what">${esc(what)}</div><div class="tn-note">${esc(note)}</div></div>`;
       } else {
-        const sel = $(`#blank${i}`) ? $(`#blank${i}`).value : "";
+        const cur = sel[i] || "";
         let cls = "blank-node", reveal = "";
         if (checked) {
-          const ok = sel === n.answer; cls = ok ? "right" : "missed";
+          const ok = cur === n.answer; cls = ok ? "right" : "missed";
           reveal = ok ? `<div class="tn-note">✓ Correct.</div>` : `<div class="tn-note">✗ It was <b>${esc(n.answer)}</b>.</div>`;
         }
         body += `<div class="tree-node ${cls}"><div class="tn-what">❓ Who's missing?</div><div class="tn-note">${esc(tx(n.note))}</div>
           <select class="blank-select" id="blank${i}" ${checked ? "disabled" : ""}>
             <option value="">Choose the player…</option>
-            ${seededShuffle(n.options.map(o => o.trim()), tree.id + i).map(o => `<option ${o === sel ? "selected" : ""} value="${esc(o)}">${esc(o)}</option>`).join("")}
-          </select>${reveal}</div>`;
+            ${seededShuffle(n.options.map(o => o.trim()), tree.id + i).map(o => `<option ${o === cur ? "selected" : ""} value="${esc(o)}">${esc(o)}</option>`).join("")}
+          </select>${reveal}
+          ${checked ? "" : hinted[i]
+            ? `<div class="tn-note">💡 ${esc(blankHintText(n.answer))}</div>`
+            : `<button type="button" class="btn ghost small-btn tree-hint" data-i="${i}" ${info.balance <= 0 ? "disabled" : ""}>💡 Hint — first letters</button>`}</div>`;
       }
     });
     body += `</div>`;
     if (!checked) body += `<button class="btn" id="treeCheck">Check my tree</button>`;
     else body += `<div class="result-hero"><p class="big">🌳 ${score}/${blanks} links right</p>
-      <p class="sub">${esc(data.note)}</p></div>
+      <p class="sub">${esc(data.note)}</p>
+      ${hintsUsed ? `<p class="sub">💡 Hints used: ${hintsUsed}</p>` : ""}</div>
       <div class="row-flex" style="justify-content:center"><button class="btn" id="trShare">Share result</button><a class="btn ghost" href="#/">All games</a></div>`;
     view.innerHTML = gameShell(g, date, archive, body);
+    $$(".blank-select").forEach(s => s.addEventListener("change", () => {
+      sel[s.id.replace("blank", "")] = s.value;
+      save();
+    }));
+    $$(".tree-hint").forEach(b => b.addEventListener("click", () => {
+      if (!spendHint()) return;
+      hinted[b.dataset.i] = true; hintsUsed++;
+      save();
+      render();
+    }));
     const chk = $("#treeCheck");
     if (chk) chk.addEventListener("click", () => {
+      tree.nodes.forEach((n, i) => {
+        if (n.type === "blank") { const el = $(`#blank${i}`); if (el) sel[i] = el.value; }
+      });
       score = 0;
-      tree.nodes.forEach((n, i) => { if (n.type === "blank" && $(`#blank${i}`).value === n.answer) score++; });
+      tree.nodes.forEach((n, i) => { if (n.type === "blank" && sel[i] === n.answer) score++; });
       checked = true;
       if (!archive && isSunday) recordResult("tree", date, score === blanks, `Trade Tree "${tree.title}": ${score}/${blanks} links`);
+      save();
       render();
     });
     const sh = $("#trShare");
-    if (sh) sh.addEventListener("click", () => showModal(`<h3 style="margin-top:0">Share</h3>` + shareBlock("Trade Tree", date, `🌳 "${tree.title}" — ${score}/${blanks} links right`)));
+    if (sh) sh.addEventListener("click", () => showModal(`<h3 style="margin-top:0">Share</h3>` + shareBlock("Trade Tree", date,
+      legacySummary || `🌳 "${tree.title}" — ${score}/${blanks} links right${hintsLine(hintsUsed)}`)));
   }
   render();
 }
@@ -595,7 +851,8 @@ async function renderArchive(gameId) {
     for (let back = 0; back < 14; back++) {
       const d = new Date(); d.setDate(d.getDate() - back);
       const k = dateKey(d);
-      const res = st.results[k];
+      const fp = getPlay(gameId, k);
+      const res = st.results[k] || (fp && fp.finished ? { won: !!fp.won } : null);
       const locked = back > 0 && !prem;
       rows += `<button class="archive-item" data-k="${k}" data-locked="${locked ? 1 : 0}">
         <span>${fmtDate(k)}${back === 0 ? " · Today" : ""}</span>
@@ -628,6 +885,7 @@ function renderAbout() {
   <p class="small"><b>🥈 Runner-Up</b> — official award-voting tables (Basketball-Reference): vote shares and first-place votes are the real published figures.</p>
   <p class="small"><b>🌳 Trade Tree</b> — hand-curated headline assets of each deal, checked against the documented transaction record. Minor pieces are omitted for playability, and the game says so.</p>
   <p class="small"><b>Portraits</b> — official NBA media-day headshots, used only when verified to match the puzzle's season and team. If we can't verify the era, the puzzle ships without a face rather than with the wrong one.</p>
+  <p class="small"><b>💡 Hints &amp; one attempt</b> — every puzzle is one attempt: finish it and it stays finished, leave mid-game and you resume where you left off. Hints are shared across all games — free players get 3 hints, refilled back to 3 every two weeks; Premium members get 3 fresh hints every day. Using a hint is noted on your result.</p>
   <p class="small">CheckBall is a fan project. Not affiliated with the NBA.</p></div>`;
 }
 

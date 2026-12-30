@@ -132,6 +132,14 @@ svg text{font-family:var(--font)}
 select.blank-select{width:100%;margin-top:8px;background:var(--panel);color:var(--chalk);border:1px solid var(--line);
   border-radius:8px;padding:10px;font-size:.95rem}
 
+.hint-bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:12px 0;background:var(--bg2);
+  border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+.hint-bar .hint-bal{font-weight:700;flex:none}
+.hint-bar .btn{padding:8px 14px;font-size:.9rem}
+.btn.small-btn{padding:7px 12px;font-size:.85rem;margin-top:8px}
+.option-btn.eliminated{opacity:.45}
+.option-btn.eliminated .opt-name{text-decoration:line-through}
+
 .result-hero{text-align:center;padding:10px 0 2px}
 .result-hero .big{font-family:var(--font-display);font-size:2rem;font-weight:800}
 .result-hero .sub{color:var(--dim);line-height:1.5}
