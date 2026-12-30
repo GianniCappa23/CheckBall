@@ -10,7 +10,10 @@
   --font-display:"Arial Narrow","Avenir Next Condensed","Segoe UI",system-ui,sans-serif;
 }
 *{box-sizing:border-box}
-html,body{margin:0;padding:0}
+/* overflow-x:clip is the page-level safety net ONLY — components are
+   still required to fit or scroll inside their own container (see the
+   mobile header rules and .table-scroll below). */
+html,body{margin:0;padding:0;overflow-x:clip}
 body{background:var(--bg);color:var(--chalk);font-family:var(--font);-webkit-font-smoothing:antialiased}
 a{color:inherit;text-decoration:none}
 button{font-family:var(--font);cursor:pointer}
@@ -55,10 +58,32 @@ button{font-family:var(--font);cursor:pointer}
   .site-header{gap:8px 10px;padding-top:12px}
   .brand-ball{font-size:2rem}
   .brand-name{font-size:1.28rem}
-  .site-nav{gap:6px;flex-wrap:wrap}
-  .header-stats{gap:6px}
+  /* Mobile header (owner fix, 31 Dec 2026): the nav drops to its own
+     full-width row under the brand, and the pill row wraps inside the
+     header — brand, the four nav links and all four pills (BP, Hints,
+     Heat Check, Account) genuinely fit a 360–430px viewport instead
+     of running off the right edge and dragging the page sideways.
+     Desktop rules above are untouched. */
+  .site-nav{gap:6px 8px;flex-wrap:wrap;flex:1 1 100%;margin-left:0}
+  .header-stats{gap:6px;flex-wrap:wrap;margin-left:0}
   .streak-pill{height:34px;padding:0 10px;gap:5px}
   .nav-link{font-size:.88rem}
+  /* Popouts anchor to the header itself on small screens and span
+     its full width — a pill that wrapped to the start of a row can
+     no longer push its bubble off either screen edge. */
+  .heat-wrap,.acct-wrap{position:static}
+  .heat-dropdown,.acct-dropdown{left:0;right:0;width:auto}
+}
+@media(max-width:430px){
+  /* Pills compact further on phones; labels stay (incl. Account). */
+  .streak-pill{height:32px;padding:0 8px;gap:4px;font-size:.84rem}
+  .streak-pill .pill-label{font-size:.84rem}
+  .streak-pill b{font-size:.88rem}
+  .streak-pill .pill-icon{font-size:.92rem}
+  .brand-ball{font-size:1.8rem}
+  .brand-name{font-size:1.18rem}
+  .nav-link{font-size:.85rem;padding:6px 1px}
+  .acct-avatar-sm{width:20px;height:20px;font-size:.8rem}
 }
 @media(max-width:374px){
   .brand-name{font-size:1.12rem}
@@ -140,6 +165,10 @@ svg text{font-family:var(--font)}
 .stat-table th,.stat-table td{padding:7px 8px;border-bottom:1px solid var(--line);text-align:right}
 .stat-table th:first-child,.stat-table td:first-child{text-align:left}
 .stat-table th{color:var(--faint);font-size:.7rem;letter-spacing:.1em;text-transform:uppercase}
+/* Wide tables (the Twin breakdown) scroll inside their own box on
+   narrow screens instead of stretching the whole page sideways. */
+.table-scroll{overflow-x:auto;-webkit-overflow-scrolling:touch;max-width:100%}
+.table-scroll .stat-table{min-width:430px}
 .avatar{width:74px;height:74px;border-radius:50%;background:linear-gradient(150deg,#26314a,#141a28);
   border:2px solid var(--line);display:flex;align-items:center;justify-content:center;flex:none;
   font-family:var(--font-display);font-weight:800;font-size:1.3rem;color:var(--gold);overflow:hidden}

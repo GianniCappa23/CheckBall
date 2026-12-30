@@ -2179,8 +2179,8 @@ async function gameTwin(date, archive) {
     return `<div class="bd-wrap" id="twBreakdown"><h3>Why they're twins</h3>
       <p class="sub">${esc(anchor.name)} (${esc(anchor.season)}) ↔ ${esc(twin.name)} (${esc(twin.season)}) — <b>${pz.trueSim.toFixed(1)}%</b> similarity. How close the two seasons are, category by category (100% = identical percentile profile). ⭐ = the three closest categories.</p>
       ${summaryExtra}
-      <table class="stat-table"><thead><tr><th>Category</th><th>${esc(anchor.name)}</th><th>${esc(twin.name)}</th><th>Closeness</th></tr></thead>
-      <tbody>${rows}</tbody></table></div>`;
+      <div class="table-scroll"><table class="stat-table"><thead><tr><th>Category</th><th>${esc(anchor.name)}</th><th>${esc(twin.name)}</th><th>Closeness</th></tr></thead>
+      <tbody>${rows}</tbody></table></div></div>`;
   }
   function render() {
     const s = S(), pz = PZ(), anchor = ANC(), twin = TWN();
@@ -2510,7 +2510,10 @@ async function gameThatGame(date, archive) {
     const items = guesses.map((gid, i) => {
       const pg = data.games.find(x => x.id === gid);
       if (!pg || !feedbacks[i]) return "";
-      return `<div class="hint-row"><span class="hint-k">Guess ${i + 1}</span><span>${esc(pg.shortLabel)} — ${esc(feedbacks[i])}</span></div>`;
+      /* Guess history carries the picked game's year too — same
+         identity label as the picker, so a past guess at the 2015
+         Finals G6 never reads as the 2016 one. */
+      return `<div class="hint-row"><span class="hint-k">Guess ${i + 1}</span><span>${esc(pg.shortLabel)} · ${pg.year} — ${esc(feedbacks[i])}</span></div>`;
     }).join("");
     return items ? `<div class="hint-stack">${items}</div>` : "";
   }
@@ -2606,7 +2609,13 @@ async function gameThatGame(date, archive) {
       title: "Pick the game", placeholder: "Search the candidate games…",
       items: data.games.map(x => {
         const ro = ruledOut(x);
-        return { value: x.id, primary: x.shortLabel, secondary: x.round + (ro ? " · ✗ Ruled out" : ""), disabled: ro };
+        /* Candidate rows carry the game's calendar year as an
+           identity label: the bank holds the same matchup + stage +
+           game number from different years (Warriors @ Cavaliers,
+           Finals Game 6 — 2015 AND 2016), indistinguishable without
+           it. This is NOT a hint — the ladder's Year layer still
+           reveals only the TARGET game's year. */
+        return { value: x.id, primary: x.shortLabel, secondary: `${x.round} · ${x.year}` + (ro ? " · ✗ Ruled out" : ""), disabled: ro };
       }),
       onPick: it => guess(it.value),
     }));
