@@ -187,6 +187,45 @@ select.blank-select{width:100%;margin-top:8px;background:var(--panel);color:var(
 .search-item:hover{background:var(--panel2)}
 .search-item span{color:var(--dim);font-size:.84rem}
 
+/* Shot Chart Hard: 4 lock-in boxes, hearts, refill offer */
+.hard-box{background:var(--bg2);border:1px solid var(--line);border-radius:12px;padding:13px 15px;margin:12px 0}
+.hard-box.locked{border-color:var(--green);background:#12291a;box-shadow:0 0 0 1px var(--green)}
+.hard-box-head{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap;font-weight:800;margin-bottom:10px}
+.hard-box-pts{color:var(--gold);font-size:.82rem;letter-spacing:.06em}
+.hard-box-lock{color:var(--green);font-size:.85rem;font-weight:700}
+.hard-locked-val{font-weight:800;font-size:1.08rem;margin:2px 0;color:var(--green)}
+.option-btn.selected{border-color:var(--orange);background:#2a1a12}
+.hearts-row{display:flex;gap:5px;align-items:center;flex-wrap:wrap;margin:12px 0 2px;font-size:1.35rem}
+.hearts-row .lives-label{margin-left:8px}
+.heart{position:relative;display:inline-flex;line-height:1}
+.heart.gone{filter:grayscale(1);opacity:.55}
+.heart .heart-ball{position:absolute;left:50%;top:0;font-size:1.05rem;opacity:0;pointer-events:none;
+  animation:heartBallDrop .45s ease-in forwards}
+.heart .heart-fall{position:absolute;left:50%;top:0;pointer-events:none;
+  animation:heartBreakFall .9s ease-in forwards}
+@keyframes heartBallDrop{
+  0%{transform:translate(-50%,-46px);opacity:1}
+  70%{transform:translate(-50%,-2px);opacity:1}
+  100%{transform:translate(-50%,2px);opacity:0}}
+@keyframes heartBreakFall{
+  0%{transform:translate(-50%,0) scale(1.3) rotate(0deg);opacity:1}
+  35%{transform:translate(-50%,3px) scale(1.4) rotate(-10deg);opacity:1}
+  100%{transform:translate(-50%,68px) scale(1) rotate(55deg);opacity:0}}
+.ad-refill{background:var(--bg2);border:1px solid var(--gold);border-radius:12px;padding:14px;margin:14px 0}
+.ad-refill .ad-slot{margin:10px 0}
+.revive-box{background:var(--bg2);border:1px solid var(--gold);border-radius:12px;padding:16px;margin:14px 0}
+.revive-box .ad-slot{margin:10px 0}
+
+/* MC option faces + twin breakdown */
+.option-btn.face-btn{display:flex;align-items:center;gap:12px}
+.opt-face{width:52px;height:52px;border-radius:50%;overflow:hidden;flex:none;display:flex;align-items:center;justify-content:center;
+  background:linear-gradient(150deg,#26314a,#141a28);border:2px solid var(--line);
+  font-family:var(--font-display);font-weight:800;font-size:1.05rem;color:var(--gold)}
+.opt-face img{width:100%;height:100%;object-fit:cover;object-position:top center}
+.opt-main{flex:1;min-width:0}
+.stat-table tr.bd-close td{background:rgba(62,207,110,.09)}
+.stat-table tr.bd-gap td{background:rgba(244,83,106,.08)}
+
 /* autocomplete combobox (Shot Chart guess box, Stat Twin hard-mode search) */
 .combo{position:relative;display:flex}
 .guess-form .combo{flex:1;min-width:200px}

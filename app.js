@@ -94,6 +94,61 @@ function setPlay(id, date, play) {
 /* Results recorded before play-state existed (streak store only). */
 function legacyResult(id, date) { return gameState(id).results[date] || null; }
 function hintsLine(n) { return n > 0 ? `\nHints used: ${n}` : ""; }
+function revivedLine(n) { return n > 0 ? `\nRevived ×${n}` : ""; }
+
+/* ---------- revive system (site-wide, owner spec 30 Dec 2026) ----------
+   Losing a game shows a revive prompt INSTEAD of the reveal: while the
+   prompt is pending, the answer/result/share are never rendered. The
+   player either revives (simulated ad, ~3s, over an "(Ads will be here)"
+   placeholder — or, for Premium, ONE free instant revive per game mode
+   per day) or gives up, and only then is the finished/revealed state
+   stored. Pending prompts live in the play state, so a reload re-shows
+   the prompt, still with no reveal.
+   Premium free-revive usage is tracked per game+date in its own
+   localStorage key so reloading can't farm it. */
+const RKEY = "checkball_premium_revives_v1";
+function premiumReviveAvailable(gameId, date) {
+  if (!isPremium()) return false;
+  try { const m = JSON.parse(localStorage.getItem(RKEY)) || {}; return !m[gameId + ":" + date]; }
+  catch (e) { return true; }
+}
+function usePremiumRevive(gameId, date) {
+  let m = {};
+  try { m = JSON.parse(localStorage.getItem(RKEY)) || {}; } catch (e) {}
+  m[gameId + ":" + date] = 1;
+  localStorage.setItem(RKEY, JSON.stringify(m));
+}
+/* p = element-id prefix (unique per game). effectText says what a revive
+   grants in that game. adPhase: null | "playing" | "claim". */
+function revivePromptHTML(p, gameId, date, adPhase, effectText) {
+  const prem = premiumReviveAvailable(gameId, date);
+  return `<div class="revive-box" id="${p}RevivePrompt">
+    <p style="font-size:1.15rem;margin:0 0 4px"><b>💔 That's a loss… unless you revive.</b></p>
+    <p class="small">${effectText}</p>
+    <div class="ad-slot ad-banner" aria-hidden="true">(Ads will be here)</div>
+    <div class="row-flex mt">
+      ${prem ? `<button type="button" class="btn" id="${p}ReviveFree">⚡ Premium free revive — no ad</button>` : ""}
+      ${adPhase === "playing" ? `<button type="button" class="btn" disabled>Ad playing…</button>`
+        : adPhase === "claim" ? `<button type="button" class="btn" id="${p}ReviveClaim">Claim revive</button>`
+        : `<button type="button" class="btn ${prem ? "ghost" : ""}" id="${p}ReviveWatch">▶ Watch an ad to revive</button>`}
+      <button type="button" class="btn ghost" id="${p}ReviveGiveUp">Give up — show the answer</button>
+    </div></div>`;
+}
+function wireRevivePrompt(p, gameId, date, getPhase, setPhase, rerender, onRevive, onGiveUp) {
+  const free = document.getElementById(p + "ReviveFree");
+  if (free) free.addEventListener("click", () => { usePremiumRevive(gameId, date); onRevive("premium"); });
+  const watch = document.getElementById(p + "ReviveWatch");
+  if (watch) watch.addEventListener("click", () => {
+    setPhase("playing"); rerender();
+    setTimeout(() => {
+      if (getPhase() === "playing" && document.getElementById(p + "RevivePrompt")) { setPhase("claim"); rerender(); }
+    }, 3000);
+  });
+  const claim = document.getElementById(p + "ReviveClaim");
+  if (claim) claim.addEventListener("click", () => { setPhase(null); onRevive("ad"); });
+  const give = document.getElementById(p + "ReviveGiveUp");
+  if (give) give.addEventListener("click", onGiveUp);
+}
 
 /* ---------- hint wallet ----------
    Standard: 3 hints, refilling back to 3 every 14 days from `anchor`.
@@ -235,6 +290,13 @@ async function copyText(t) {
     ta.remove(); return ok;
   }
 }
+/* Circular face for multiple-choice options and breakdown headers: the
+   real portrait (via psrc) when the data has one for that player-season,
+   a neat initials circle otherwise — never another player's photo. */
+function faceHTML(name, portrait) {
+  if (portrait) return `<span class="opt-face"><img src="${esc(psrc(portrait))}" alt=""></span>`;
+  return `<span class="opt-face fallback">${esc(initials(name))}</span>`;
+}
 function shareBlock(gameTitle, key, lines) {
   const text = `🏀 CheckBall — ${gameTitle}\n${fmtDate(key)}\n${lines}\ncheckballgame.com`;
   return `<div class="share-box">${esc(text)}</div>
@@ -344,6 +406,23 @@ function courtSVG(shots, reveal) {
   <p class="kbd-note">Green circles went in, red X's missed. Full-court heaves beyond half-court aren't plotted.</p>`;
 }
 
+/* Shot Chart mode: "easy" (player-only guessing, hint ladder, no points) or
+   "hard" (separate daily puzzle, 4 boxes, 8 lives, /100 — see
+   renderShotChartHard). UI preference only; each mode keeps its own
+   play-store key, so switching modes never disturbs the other mode's state. */
+let scMode = "easy";
+function scModeTabsHTML() {
+  return `<div class="mode-tabs">
+    <button type="button" class="mode-tab ${scMode === "easy" ? "active" : ""}" id="scTabEasy">Easy</button>
+    <button type="button" class="mode-tab ${scMode === "hard" ? "active" : ""}" id="scTabHard">Hard</button>
+  </div>`;
+}
+function wireScModeTabs(date, archive) {
+  const e = $("#scTabEasy"), h = $("#scTabHard");
+  if (e) e.addEventListener("click", () => { if (scMode !== "easy") { scMode = "easy"; gameShotChart(date, archive); } });
+  if (h) h.addEventListener("click", () => { if (scMode !== "hard") { scMode = "hard"; gameShotChart(date, archive); } });
+}
+
 async function gameShotChart(date, archive) {
   const g = GAMES[0];
   const data = await loadData("shots");
@@ -353,26 +432,35 @@ async function gameShotChart(date, archive) {
      player-season), not just the puzzle bank — same data file, cached. */
   const poolRows = ((await loadData("twin_players")).players || []).map(p => Array.isArray(p)
     ? { name: p[0], season: p[1], team: p[2], pos: p[3] } : p);
+  /* Easy mode is PLAYER ONLY: the menu lists each player once (deduped by
+     name) with no season/team/position labels — naming the player is the
+     whole question. */
+  const uniqueNames = [...new Set(poolRows.map(r => r.name))];
   function scItems(q) {
     const ql = q.toLowerCase();
-    const wordStart = r => r.name.toLowerCase().split(/\s+/).some(w => w.startsWith(ql)) ? 0 : 1;
-    return poolRows
-      .filter(r => r.name.toLowerCase().includes(ql))
-      .sort((a, b) => wordStart(a) - wordStart(b) || b.season.localeCompare(a.season))
+    const wordStart = n => n.toLowerCase().split(/\s+/).some(w => w.startsWith(ql)) ? 0 : 1;
+    return uniqueNames
+      .filter(n => n.toLowerCase().includes(ql))
+      .sort((a, b) => wordStart(a) - wordStart(b) || a.localeCompare(b))
       .slice(0, 12)
-      .map(r => ({ primary: r.name, secondary: `${r.season} · ${r.team} · ${r.pos}`, value: r.name }));
+      .map(n => ({ primary: n, secondary: null, value: n }));
   }
+  if (scMode === "hard") return renderShotChartHard(date, archive, data, pz, uniqueNames);
   let guesses = [], wrong = 0, bonus = 0, finished = false, won = false, hintsUsed = 0, legacySummary = null;
+  let revivesUsed = 0, revivePending = false, adPhase = null;
   const play = getPlay("shotchart", date);
   if (play) {
     guesses = play.guesses || []; wrong = play.wrong || 0; bonus = play.bonus || 0;
     finished = !!play.finished; won = !!play.won; hintsUsed = play.hintsUsed || 0;
+    revivesUsed = play.revivesUsed || 0; revivePending = !!play.revivePending;
   } else {
     const prior = legacyResult("shotchart", date);
     if (prior) { finished = true; won = prior.won; legacySummary = prior.summary; guesses = Array(won ? 3 : MAX).fill("·"); wrong = won ? 2 : MAX; }
   }
-  function save() { setPlay("shotchart", date, { guesses, wrong, bonus, finished, won, hintsUsed }); }
+  function save() { setPlay("shotchart", date, { guesses, wrong, bonus, finished, won, hintsUsed, revivesUsed, revivePending }); }
   function unlocked() { return Math.min(4, wrong + bonus); }
+  /* Revive (site-wide system): each revive grants 2 extra guesses, max 2. */
+  function maxGuesses() { return MAX + revivesUsed * 2; }
 
   function hintsHTML() {
     const rows = [];
@@ -397,35 +485,47 @@ async function gameShotChart(date, archive) {
     return rows.join("");
   }
   function resultHTML() {
-    const line = won ? `Solved in ${guesses.length}/6` : `It was ${pz.player}`;
+    /* Easy has NO points: the score is the attempt you got it on and the
+       hint level you reached. */
+    const line = won ? `Got it in ${guesses.length}/${maxGuesses()} — hint level ${unlocked()}` : `It was ${pz.player}`;
     return `<div class="result-hero"><p class="big">${won ? "🎯 " + line : "🚫 " + line}</p>
+      ${won ? "" : `<p class="sub">Out of guesses — hint level ${unlocked()} reached.</p>`}
       <p class="sub">${esc(pz.player)} · ${esc(pz.season)} ${esc(pz.team)} — ${pz.shots.length.toLocaleString()} real shot attempts.
       ${pz.stats && pz.stats.PTS ? `Averaged ${pz.stats.PTS} points that season.` : ""}</p>
-      ${hintsUsed ? `<p class="sub">💡 Hints used: ${hintsUsed}</p>` : ""}</div>
+      ${hintsUsed ? `<p class="sub">💡 Hints used: ${hintsUsed}</p>` : ""}
+      ${revivesUsed ? `<p class="sub">🔁 Revived ×${revivesUsed}</p>` : ""}</div>
       <div class="row-flex center" style="justify-content:center">
         <button class="btn" id="scShare">Share result</button>
         <a class="btn ghost" href="#/">All games</a></div>`;
   }
   function shareText() {
     if (legacySummary) return legacySummary;
-    return `${won ? "🎯 Solved in " + guesses.length + "/6" : "🚫 No good today"} — ${"🟧".repeat(Math.max(0, MAX - guesses.length))}${"⬛".repeat(guesses.length)}${hintsLine(hintsUsed)}`;
+    return `${won ? `🎯 Got it in ${guesses.length}/${maxGuesses()} — hint level ${unlocked()}` : `🚫 No good today — hint level ${unlocked()} reached`} — ${"🟧".repeat(Math.max(0, maxGuesses() - guesses.length))}${"⬛".repeat(guesses.length)}${hintsLine(hintsUsed)}${revivedLine(revivesUsed)}`;
   }
   function render(msg, msgCls) {
     view.innerHTML = gameShell(g, date, archive, `
+      ${scModeTabsHTML()}
       <div class="court-wrap">${courtSVG(pz.shots, finished)}</div>
-      ${guessDots(guesses.length, MAX, won)}
+      ${guessDots(guesses.length, maxGuesses(), won)}
       <div class="hint-stack">${hintsHTML()}</div>
-      ${finished ? resultHTML() : `
+      ${finished ? resultHTML() : revivePending ? `
+      ${revivePromptHTML("sc", "shotchart", date, adPhase, "Revive and get <b>2 extra guesses</b> at this chart. The answer stays hidden unless you give up.")}
+      <p class="feedback ${msgCls || ""}">${esc(msg || "")}</p>` : `
       <form class="guess-form" id="scForm">
         <div class="combo">
           <input class="guess-input" id="scGuess" placeholder="Whose season is this?" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="scDrop" aria-autocomplete="list">
           <div class="combo-drop hidden" id="scDrop" role="listbox"></div>
         </div>
-        <button class="btn" type="submit">Guess (${guesses.length}/${MAX})</button>
+        <button class="btn" type="submit">Guess (${guesses.length}/${maxGuesses()})</button>
       </form>
       ${hintBarHTML("scHint", "💡 Use hint — unlock the next layer", unlocked() >= 4 ? "Every hint layer is already unlocked." : "")}
       <p class="feedback ${msgCls || ""}">${esc(msg || "")}</p>`}
     `);
+    wireScModeTabs(date, archive);
+    if (revivePending && !finished) wireRevivePrompt("sc", "shotchart", date,
+      () => adPhase, v => { adPhase = v; }, () => render(),
+      () => { revivesUsed++; revivePending = false; save(); render("Revived — 2 extra guesses. Make them count.", "good"); },
+      () => { revivePending = false; finish(false); });
     const form = $("#scForm");
     if (form) form.addEventListener("submit", e => { e.preventDefault(); submitGuess(); });
     const hb = $("#scHint");
@@ -455,9 +555,241 @@ async function gameShotChart(date, archive) {
     const lastName = pz.player.split(" ").slice(-1)[0];
     if (norm(v) === norm(pz.player) || norm(v) === norm(lastName)) { guesses.push(v); return finish(true); }
     guesses.push(v); wrong++;
-    if (guesses.length >= MAX) return finish(false);
+    if (guesses.length >= maxGuesses()) {
+      /* Out of guesses: a revive prompt comes before any reveal (max 2). */
+      if (revivesUsed < 2) { revivePending = true; save(); return render("Out of guesses — revive, or give up and see the answer.", "bad"); }
+      return finish(false);
+    }
     save();
     render(`Not ${v}. Hint ${unlocked()} unlocked below.`, "bad");
+  }
+  render();
+}
+
+/* ================= SHOT CHART — HARD MODE =================
+   A separate daily puzzle (never the Easy pick, never the same player).
+   One guess = 4 boxes submitted together: Player Name (40 pts), Stat Line
+   PTS/REB/AST (30), Era (10) and the BONUS Exact Year (20) — 100 total.
+   Correct boxes lock in green; a guess that doesn't complete the three
+   required boxes (Name + Stat Line + Era; Year is never required) costs
+   1 of 8 lives. At 0 lives a revive (the site-wide revive prompt)
+   refills to 4 lives, max 2 revives, then the round ends as a loss and
+   locked boxes keep their points.
+   Scoring: a box locking on guess n earns
+     max(round(value × 0.85^(n−1)), round(value × 25%))
+   so 100 is reachable ONLY by locking all four boxes on guess 1. Each
+   revive also deducts points from the final score (floor 0): 10 per ad
+   revive, 5 per Premium free revive. The only hint is the silhouette
+   (1 wallet hint). Hard does NOT record a streak result: it's a bonus
+   mode, Easy owns the streak. */
+const SC_BOX_VALUES = { name: 40, stat: 30, era: 10, year: 20 };
+const SC_BOX_LABELS = { name: "Player Name", stat: "Stat Line", era: "Era", year: "Exact Year (bonus)" };
+function scEraOf(season) {
+  const y = parseInt(String(season).slice(0, 4), 10);
+  const d = Math.floor((y % 100) / 10) * 10;
+  return d === 0 ? "00s" : d + "s";
+}
+function scBoxPoints(box, lockGuess) {
+  if (!lockGuess) return 0;
+  const v = SC_BOX_VALUES[box];
+  return Math.max(Math.round(v * Math.pow(0.85, lockGuess - 1)), Math.round(v * 0.25));
+}
+function renderShotChartHard(date, archive, data, easyPz, uniqueNames) {
+  const g = GAMES[0];
+  const bank = data.puzzles;
+  let pz = easyPz;
+  for (let off = 1; off <= bank.length; off++) {
+    const cand = bank[(((dayNumber(date) + off) % bank.length) + bank.length) % bank.length];
+    if (cand.player !== easyPz.player) { pz = cand; break; }
+  }
+  const startYear = parseInt(pz.season.slice(0, 4), 10);
+  const trueEra = scEraOf(pz.season);
+  const lineKey = l => `${l.PTS}|${l.TRB}|${l.AST}`;
+  const trueLine = { PTS: pz.stats.PTS, TRB: pz.stats.TRB, AST: pz.stats.AST };
+  const decoys = [];
+  for (const other of seededShuffle(bank.filter(p => p !== pz), date + "sc-hard-decoys")) {
+    const l = { PTS: other.stats.PTS, TRB: other.stats.TRB, AST: other.stats.AST };
+    if (lineKey(l) !== lineKey(trueLine) && !decoys.some(d => lineKey(d) === lineKey(l))) decoys.push(l);
+    if (decoys.length === 3) break;
+  }
+  const statOptions = seededShuffle([trueLine, ...decoys], date + "sc-hard-opts");
+  const yearOptions = [...new Set(bank.map(p => parseInt(p.season.slice(0, 4), 10)))].sort((a, b) => a - b);
+  const ERAS = ["80s", "90s", "00s", "10s", "20s"];
+
+  let guesses = 0, lives = 8, refills = 0, hintsUsed = 0, silUsed = false;
+  let refillsAd = 0, refillsPrem = 0; // revive split: ad revive −10 pts, Premium free revive −5 pts
+  let locked = { name: null, stat: null, era: null, year: null };
+  let selName = "", selStat = null, selEra = null, selYear = "";
+  let finished = false, won = false;
+  const play = getPlay("shotchart-hard", date);
+  if (play) {
+    guesses = play.guesses || 0; lives = play.lives != null ? play.lives : 8;
+    refills = play.refills || 0; hintsUsed = play.hintsUsed || 0; silUsed = !!play.silUsed;
+    refillsAd = play.refillsAd || 0; refillsPrem = play.refillsPrem || 0;
+    /* Plays saved before the split existed only stored the total: count
+       those as ad revives (the conservative reading). */
+    if (refills && !refillsAd && !refillsPrem) refillsAd = refills;
+    locked = Object.assign({ name: null, stat: null, era: null, year: null }, play.locked || {});
+    selName = play.selName || ""; selStat = play.selStat != null ? play.selStat : null;
+    selEra = play.selEra || null; selYear = play.selYear || "";
+    finished = !!play.finished; won = !!play.won;
+  }
+  let adPhase = null; // null | "playing" | "claim" (in-memory; ads are simulated)
+  function save() {
+    setPlay("shotchart-hard", date, { guesses, lives, refills, refillsAd, refillsPrem, hintsUsed, silUsed, locked, selName, selStat, selEra, selYear, finished, won, score: totalScore() });
+  }
+  function breakdown() {
+    return ["name", "stat", "era", "year"].map(box => ({ box, label: SC_BOX_LABELS[box], lockGuess: locked[box], pts: scBoxPoints(box, locked[box]) }));
+  }
+  function rawScore() { return breakdown().reduce((a, b) => a + b.pts, 0); }
+  /* Revive cost: 10 pts per ad revive, 5 pts per Premium free revive;
+     total score floors at 0. */
+  function reviveDeduction() { return 10 * refillsAd + 5 * refillsPrem; }
+  function reviveSplitText() {
+    const parts = [];
+    if (refillsAd) parts.push(`${refillsAd} ad revive${refillsAd > 1 ? "s" : ""} −${10 * refillsAd}`);
+    if (refillsPrem) parts.push(`${refillsPrem} premium revive${refillsPrem > 1 ? "s" : ""} −${5 * refillsPrem}`);
+    return parts.join(", ");
+  }
+  function totalScore() { return Math.max(0, rawScore() - reviveDeduction()); }
+  function hardItems(q) {
+    const ql = q.toLowerCase();
+    const wordStart = n => n.toLowerCase().split(/\s+/).some(w => w.startsWith(ql)) ? 0 : 1;
+    return uniqueNames
+      .filter(n => n.toLowerCase().includes(ql))
+      .sort((a, b) => wordStart(a) - wordStart(b) || a.localeCompare(b))
+      .slice(0, 12)
+      .map(n => ({ primary: n, secondary: null, value: n }));
+  }
+  function heartsHTML(animIdx) {
+    let s = "";
+    for (let i = 0; i < 8; i++) {
+      if (i < lives) s += `<span class="heart alive">❤️</span>`;
+      else if (i === animIdx) s += `<span class="heart gone anim"><span class="heart-base">🤍</span><span class="heart-ball" aria-hidden="true">🏀</span><span class="heart-fall" aria-hidden="true">💔</span></span>`;
+      else s += `<span class="heart gone">🤍</span>`;
+    }
+    return `<div class="hearts-row">${s}<span class="small lives-label">Lives: ${lives}</span></div>`;
+  }
+  function boxShell(box, title, inner) {
+    const isLocked = !!locked[box];
+    return `<div class="hard-box ${isLocked ? "locked" : ""}" data-box="${box}">
+      <div class="hard-box-head"><span>${title}</span><span class="hard-box-pts">${SC_BOX_VALUES[box]} pts</span>
+      ${isLocked ? `<span class="hard-box-lock">✓ Locked on guess ${locked[box]} · +${scBoxPoints(box, locked[box])}</span>` : ""}</div>
+      ${inner}</div>`;
+  }
+  function boxesHTML() {
+    const nameInner = locked.name
+      ? `<p class="hard-locked-val">${esc(pz.player)}</p>`
+      : `<div class="combo"><input class="guess-input" id="scHardName" placeholder="Player name" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="scHardDrop" aria-autocomplete="list" value="${esc(selName)}">
+         <div class="combo-drop hidden" id="scHardDrop" role="listbox"></div></div>`;
+    const statInner = locked.stat
+      ? `<p class="hard-locked-val">${trueLine.PTS} PTS · ${trueLine.TRB} REB · ${trueLine.AST} AST</p>`
+      : `<div class="options-grid">${statOptions.map(l => `<button type="button" class="option-btn sc-stat-opt ${selStat === lineKey(l) ? "selected" : ""}" data-line="${lineKey(l)}"><span class="opt-name">${l.PTS} PTS · ${l.TRB} REB · ${l.AST} AST</span></button>`).join("")}</div>`;
+    const eraInner = locked.era
+      ? `<p class="hard-locked-val">${trueEra}</p>`
+      : `<div class="row-flex">${ERAS.map(e => `<button type="button" class="mode-tab sc-era-opt ${selEra === e ? "active" : ""}" data-era="${e}">${e}</button>`).join("")}</div>`;
+    const yearInner = locked.year
+      ? `<p class="hard-locked-val">${startYear} (${esc(pz.season)})</p>`
+      : `<select class="blank-select" id="scHardYear"><option value="">Choose the season's starting year…</option>${yearOptions.map(y => `<option value="${y}" ${String(y) === String(selYear) ? "selected" : ""}>${y}</option>`).join("")}</select>`;
+    return boxShell("name", "1 · Player Name", nameInner)
+      + boxShell("stat", "2 · Stat Line (PTS / REB / AST)", statInner)
+      + boxShell("era", "3 · Era", eraInner)
+      + boxShell("year", "4 · Exact Year — bonus, not required", yearInner);
+  }
+  function resultHTML() {
+    const rows = breakdown().map(b => `<div class="hint-row"><span class="hint-k">${esc(b.label)}</span><span>${b.lockGuess ? `Locked on guess ${b.lockGuess}` : "Not locked"} — <b>${b.pts} pts</b></span></div>`).join("");
+    return `<div class="result-hero"><p class="big">${won ? "🎯 Solved!" : "🚫 Out of lives"} — ${totalScore()} / 100</p>
+      <p class="sub">${esc(pz.player)} · ${esc(pz.season)} ${esc(pz.team)} — ${trueLine.PTS} PTS · ${trueLine.TRB} REB · ${trueLine.AST} AST · ${trueEra}</p>
+      <p class="sub">Lives left: ${lives} · Revives used: ${refills}${hintsUsed ? ` · 💡 Hints used: ${hintsUsed}` : ""}</p></div>
+      <div class="hint-stack">${rows}${refills ? `<div class="hint-row"><span class="hint-k">Revives</span><span>−${reviveDeduction()} pts (${reviveSplitText()})</span></div>` : ""}</div>
+      <div class="row-flex center" style="justify-content:center">
+        <button class="btn" id="scHardShare">Share result</button>
+        <a class="btn ghost" href="#/">All games</a></div>`;
+  }
+  function shareText() {
+    return `${won ? "🎯" : "🚫"} Shot Chart Hard: ${totalScore()}/100 · Lives left: ${lives}${refills ? ` · Refills: ${refills}` : ""}${hintsLine(hintsUsed)}`;
+  }
+  function refillHTML() {
+    /* The Hard revive IS the site-wide revive prompt: refill to 4 ❤️,
+       max 2, each costing 10 points. Nothing is revealed while it shows. */
+    if (finished || lives > 0 || refills >= 2) return "";
+    return revivePromptHTML("scHard", "shotchart-hard", date, adPhase,
+      `Out of lives! Revive to refill to <b>4 ❤️</b> (${2 - refills} revive${refills === 1 ? "" : "s"} left). An ad revive costs <b>10 points</b> off your final score; a Premium free revive costs <b>5 points</b>. The answer stays hidden unless you give up.`);
+  }
+  function render(msg, msgCls, animIdx) {
+    const info = hintInfo();
+    view.innerHTML = gameShell(g, date, archive, `
+      ${scModeTabsHTML()}
+      <p class="small">Hard mode: a different player's chart. Lock the <b>Player Name</b>, <b>Stat Line</b> and <b>Era</b> boxes to solve it — the <b>Exact Year</b> is a bonus. Every guess that doesn't finish the job costs a heart.</p>
+      <div class="court-wrap">${courtSVG(pz.shots, finished)}</div>
+      ${heartsHTML(animIdx != null ? animIdx : -1)}
+      ${silUsed ? `<div class="hint-row" style="margin:10px 0"><span class="hint-k">Silhouette</span><span>${pz.silhouette ? `<img src="${esc(ssrc(pz.silhouette))}" alt="Player silhouette" style="height:170px">` : `No era portrait on file — he did this for the ${esc(pz.team)}.`}</span></div>` : ""}
+      ${finished ? resultHTML() : `
+      ${boxesHTML()}
+      <div class="hint-bar"><span class="hint-bal">💡 ${info.balance} hint${info.balance === 1 ? "" : "s"} left</span>
+        <button type="button" class="btn ghost" id="scHardHint" ${silUsed || info.balance <= 0 ? "disabled" : ""}>💡 Use hint — reveal the silhouette</button>
+        ${silUsed ? `<span class="small">Silhouette revealed above.</span>` : info.balance <= 0 ? `<span class="small">Out of hints — free hints refill to 3 on ${fmtDate(info.nextRefill)}.</span>` : ""}</div>
+      <button type="button" class="btn" id="scHardGuess" ${lives <= 0 ? "disabled" : ""}>Lock in guess (${guesses} guessed)</button>
+      ${refillHTML()}
+      <p class="feedback ${msgCls || ""}">${esc(msg || "")}</p>`}
+      <p class="small mt"><b>How scoring works:</b> Player Name 40 pts · Stat Line 30 · Exact Year (bonus) 20 · Era 10 — 100 total. A box only earns full points if it locks on your first guess; each later guess decays it (×0.85 per extra guess, never below 25% of its value). So 100 needs all four boxes right first try. Each revive costs points off your final score, floor 0 — <b>10 points</b> for an ad revive, <b>5 points</b> for a Premium free revive — on top of the decay from the extra guesses. Boxes you locked keep their points even if you run out of lives.</p>
+    `);
+    wireScModeTabs(date, archive);
+    const sh = $("#scHardShare");
+    if (sh) sh.addEventListener("click", () => showModal(`<h3 style="margin-top:0">Share</h3>` + shareBlock("Shot Chart — Hard", date, shareText())));
+    if (finished) return;
+    const nameInp = $("#scHardName");
+    if (nameInp) {
+      attachCombobox(nameInp, $("#scHardDrop"), hardItems, it => { nameInp.value = it.value; selName = it.value; save(); });
+      nameInp.addEventListener("input", () => { selName = nameInp.value; });
+      nameInp.addEventListener("change", () => { selName = nameInp.value; save(); });
+    }
+    $$(".sc-stat-opt").forEach(b => b.addEventListener("click", () => { selStat = b.dataset.line; save(); render(msg, msgCls); }));
+    $$(".sc-era-opt").forEach(b => b.addEventListener("click", () => { selEra = b.dataset.era; save(); render(msg, msgCls); }));
+    const yr = $("#scHardYear");
+    if (yr) yr.addEventListener("change", () => { selYear = yr.value; save(); });
+    const hb = $("#scHardHint");
+    if (hb) hb.addEventListener("click", () => {
+      if (silUsed || !spendHint()) return;
+      silUsed = true; hintsUsed++; save();
+      render("Silhouette revealed — that's your only Hard hint.", "good");
+    });
+    if (!finished && lives <= 0 && refills < 2) wireRevivePrompt("scHard", "shotchart-hard", date,
+      () => adPhase, v => { adPhase = v; }, () => render(),
+      kind => { if (refills >= 2) return; if (kind === "premium") refillsPrem++; else refillsAd++; refills = refillsAd + refillsPrem; lives = 4; save(); render(`Revived — refilled to 4 ❤️ (−${kind === "premium" ? 5 : 10} pts). Keep going.`, "good"); },
+      () => { finished = true; won = false; save(); render(); });
+    const gb = $("#scHardGuess");
+    if (gb) gb.addEventListener("click", submitGuess);
+  }
+  function submitGuess() {
+    if (finished || lives <= 0) return;
+    const inp = $("#scHardName");
+    if (inp && !locked.name) selName = inp.value;
+    const yr = $("#scHardYear");
+    if (yr && !locked.year) selYear = yr.value;
+    const norm = s => String(s || "").toLowerCase().replace(/[^a-z ]/g, "").trim();
+    const lastName = pz.player.split(" ").slice(-1)[0];
+    const thisGuess = guesses + 1;
+    let newly = 0;
+    if (!locked.name && selName && (norm(selName) === norm(pz.player) || norm(selName) === norm(lastName))) { locked.name = thisGuess; newly++; }
+    if (!locked.stat && selStat && selStat === lineKey(trueLine)) { locked.stat = thisGuess; newly++; }
+    if (!locked.era && selEra && selEra === trueEra) { locked.era = thisGuess; newly++; }
+    if (!locked.year && selYear && Number(selYear) === startYear) { locked.year = thisGuess; newly++; }
+    guesses = thisGuess;
+    if (locked.name && locked.stat && locked.era) {
+      finished = true; won = true; save();
+      render();
+      return;
+    }
+    lives--;
+    const lostIdx = lives; // the heart that just emptied (0-based)
+    if (lives <= 0 && refills >= 2) {
+      finished = true; won = false; save();
+      render();
+      return;
+    }
+    save();
+    render(newly ? `${newly} box${newly > 1 ? "es" : ""} locked in — but the round isn't solved, so that cost a heart.` : "No boxes locked — that cost a heart.", "bad", lostIdx);
   }
   render();
 }
@@ -489,6 +821,8 @@ async function gameTwin(date, archive) {
   const twin = players[pz.twin];
   let mode = "mc", done = false, outcomeText = "", hintsUsed = 0, won = false;
   let pickedCand = null, pickedIdx = null, elim = [], hardHints = 0;
+  /* Revive (MC mode only — see BUILD_LOG): one revive = one extra pick. */
+  let revivesUsed = 0, revivePending = false, wrongPick = null, adPhase = null;
   const play = getPlay("twin", date);
   if (play) {
     mode = play.mode || "mc"; done = !!play.finished; won = !!play.won;
@@ -496,22 +830,78 @@ async function gameTwin(date, archive) {
     pickedCand = play.pickedCand != null ? play.pickedCand : null;
     pickedIdx = play.pickedIdx != null ? play.pickedIdx : null;
     elim = play.elim || []; hardHints = play.hardHints || 0;
+    revivesUsed = play.revivesUsed || 0; revivePending = !!play.revivePending;
+    wrongPick = play.wrongPick != null ? play.wrongPick : null;
   } else {
     const prior = legacyResult("twin", date);
     if (prior) { done = true; won = prior.won; outcomeText = prior.summary; }
   }
-  function save() { setPlay("twin", date, { mode, finished: done, won, outcomeText, hintsUsed, pickedCand, pickedIdx, elim, hardHints }); }
+  function save() { setPlay("twin", date, { mode, finished: done, won, outcomeText, hintsUsed, pickedCand, pickedIdx, elim, hardHints, revivesUsed, revivePending, wrongPick }); }
 
-  function anchorCard() {
-    const av = anchor.portrait
-      ? `<div class="avatar"><img src="${esc(psrc(anchor.portrait))}" alt=""></div>`
-      : `<div class="avatar">${esc(initials(anchor.name))}</div>`;
-    return `<div class="panel" style="background:var(--bg2)">
+  function playerCard(p, label) {
+    const av = p.portrait
+      ? `<div class="avatar"><img src="${esc(psrc(p.portrait))}" alt=""></div>`
+      : `<div class="avatar">${esc(initials(p.name))}</div>`;
+    return `<div class="panel" style="background:var(--bg2);flex:1;min-width:230px">
       <div class="anchor-flex">${av}<div>
-        <div style="font-weight:800;font-size:1.25rem">${esc(anchor.name)}</div>
-        <div class="small">${esc(anchor.season)} · ${esc(anchor.team)} · ${esc(anchor.pos)}</div>
-        <div class="small">${esc(statMini(anchor))}</div>
+        ${label ? `<div class="small" style="letter-spacing:.1em;text-transform:uppercase;color:var(--faint)">${label}</div>` : ""}
+        <div style="font-weight:800;font-size:1.25rem">${esc(p.name)}</div>
+        <div class="small">${esc(p.season)} · ${esc(p.team)} · ${esc(p.pos)}</div>
+        <div class="small">${esc(statMini(p))}</div>
       </div></div></div>`;
+  }
+  function anchorCard() { return playerCard(anchor, ""); }
+  function finalizeMcPick(c) {
+    const picked = players[c.idx];
+    const correct = c.idx === pz.twin;
+    done = true; won = correct; pickedCand = c.idx;
+    outcomeText = correct
+      ? `Nailed it — ${esc(picked.name)} is the twin at ${c.sim.toFixed(1)}%.`
+      : `You picked ${esc(picked.name)} (${c.sim.toFixed(1)}% match) — close, but not the twin.`;
+    if (!archive) recordResult("twin", date, correct, `Stat Twin (${rotation}): ${correct ? "found" : "missed"} ${twin.name} ${twin.season} — ${pz.trueSim.toFixed(1)}%`);
+    save();
+    render();
+  }
+  /* "Why they're twins" — end-of-game breakdown (result view only, so it
+     never shows while a revive prompt is pending). Category closeness is
+     computed from the model's own percentile vectors (vec order = PTS,
+     TRB, AST, STL, BLK, FG%, 3P%, FT%, eFG%, MP — the build's MEASURES).
+     Raw per-game values ship in the data for only 6 of the 10 measures;
+     the other 4 (3P%, FT%, eFG%, MP) exist only as percentile ranks, so
+     their raw cells show "—" and the note under the table says so. */
+  const MEASURES10 = ["PTS", "TRB", "AST", "STL", "BLK", "FG%", "3P%", "FT%", "eFG%", "MP"];
+  function breakdownHTML() {
+    const gaps = anchor.vec.map((v, i) => Math.abs(v - twin.vec[i]));
+    const order = gaps.map((g2, i) => i).sort((a, b) => gaps[a] - gaps[b]);
+    const closest = new Set(order.slice(0, 3));
+    const biggest = order[order.length - 1];
+    const rawOf = (p, m) => (m === "FG%" ? p.stats["FG%"] : (m in p.stats ? p.stats[m] : null));
+    const rows = MEASURES10.map((m, i) => {
+      const ra = rawOf(anchor, m), rb = rawOf(twin, m);
+      const close = Math.round((1 - gaps[i]) * 100);
+      return `<tr class="${closest.has(i) ? "bd-close" : i === biggest ? "bd-gap" : ""}">
+        <td>${m}${closest.has(i) ? " ⭐" : ""}${i === biggest ? " · biggest gap" : ""}</td>
+        <td>${ra == null ? "—" : esc(ra)}</td><td>${rb == null ? "—" : esc(rb)}</td>
+        <td style="min-width:90px"><div class="sim-meter"><div style="width:${close}%"></div></div></td>
+        <td>${close}%</td></tr>`;
+    }).join("");
+    let extra = "";
+    if (mode === "mc") {
+      const others = pz.candidates.filter(c => c.idx !== pz.twin);
+      extra = `<p class="small" style="margin-bottom:4px"><b>How close the decoys were:</b></p>` +
+        others.map(c => { const p = players[c.idx]; return `<div class="hint-row"><span class="hint-k">${c.sim.toFixed(1)}%</span><span>${esc(p.name)} (${esc(p.season)}, ${esc(p.team)})</span></div>`; }).join("");
+    } else if (pickedIdx != null) {
+      const pick = players[pickedIdx];
+      const simPick = simFromVecs(anchor.vec, pick.vec);
+      extra = `<div class="hint-row"><span class="hint-k">Your pick</span><span>${esc(pick.name)} (${esc(pick.season)}) — <b>${simPick.toFixed(1)}%</b> similar vs the true twin's <b>${pz.trueSim.toFixed(1)}%</b>.</span></div>`;
+    }
+    return `<div class="mt" id="twBreakdown">
+      <h3 style="font-family:var(--font-display);margin:6px 0">Why they're twins</h3>
+      <p class="small">The model's closest match for ${esc(anchor.name)} — <b>${pz.trueSim.toFixed(1)}%</b> similarity across 10 categories, each percentile-ranked against its own season's league.</p>
+      <div class="row-flex" style="align-items:stretch">${playerCard(anchor, "Anchor")}${playerCard(twin, "The twin")}</div>
+      <table class="stat-table"><thead><tr><th>Category</th><th>${esc(anchor.name.split(" ").slice(-1)[0])}</th><th>${esc(twin.name.split(" ").slice(-1)[0])}</th><th>Closeness</th><th></th></tr></thead><tbody>${rows}</tbody></table>
+      <p class="small">⭐ = 3 closest categories. Closeness bars come from the model's percentile vectors. Raw values are shown where the data stores them — 3P%, FT%, eFG% and MP ship as percentile ranks only, so their raw cells are blank.</p>
+      ${extra}</div>`;
   }
   function render() {
     let body = anchorCard();
@@ -522,23 +912,33 @@ async function gameTwin(date, archive) {
     if (done) {
       body += `<div class="result-hero"><p class="big">👥 The twin: ${esc(twin.name)}</p>
         <p class="sub">${esc(anchor.name)} (${esc(anchor.season)}) ↔ ${esc(twin.name)} (${esc(twin.season)}, ${esc(twin.team)}) — similarity <b>${pz.trueSim.toFixed(1)}%</b> by our model.<br>${outcomeText}</p>
-        ${hintsUsed ? `<p class="sub">💡 Hints used: ${hintsUsed}</p>` : ""}</div>
+        ${hintsUsed ? `<p class="sub">💡 Hints used: ${hintsUsed}</p>` : ""}
+        ${revivesUsed ? `<p class="sub">🔁 Revived ×${revivesUsed}</p>` : ""}</div>
         <div class="row-flex" style="justify-content:center"><button class="btn" id="twShare">Share result</button><a class="btn ghost" href="#/">All games</a></div>
+        ${breakdownHTML()}
         <p class="small mt">Method: each season is converted to percentile ranks (scoring, rebounding, playmaking, defence, efficiency, minutes) against its own league, then compared — so pace and three-point inflation across eras don't decide the match. Scores are ours, computed from Basketball-Reference season stats.</p>`;
     } else if (mode === "mc") {
       const cands = pz.candidates.map(ci => ({ p: players[ci.idx], sim: ci.sim, idx: ci.idx }));
-      body += `<div class="options-grid">${cands.map((c, i) => elim.includes(c.idx)
-        ? `<button class="option-btn eliminated" data-cand="${i}" disabled>
-            <span class="opt-name">${esc(c.p.name)}</span>
-            <span class="opt-sub">Eliminated by hint</span>
-          </button>`
-        : `<button class="option-btn" data-cand="${i}">
-          <span class="opt-name">${esc(c.p.name)}</span>
-          <span class="opt-sub">${esc(c.p.season)} · ${esc(c.p.team)} · ${esc(c.p.pos)}<br>${esc(statMini(c.p))}</span>
-        </button>`).join("")}</div>
-        ${hintBarHTML("twHint", "💡 Use hint — eliminate one candidate",
+      const candBtn = (c, i) => {
+        if (elim.includes(c.idx)) return `<button class="option-btn face-btn eliminated" data-cand="${i}" disabled>
+            ${faceHTML(c.p.name, c.p.portrait)}<span class="opt-main"><span class="opt-name">${esc(c.p.name)}</span>
+            <span class="opt-sub">Eliminated by hint</span></span></button>`;
+        if (c.idx === wrongPick) return `<button class="option-btn face-btn wrong" data-cand="${i}" disabled>
+            ${faceHTML(c.p.name, c.p.portrait)}<span class="opt-main"><span class="opt-name">${esc(c.p.name)}</span>
+            <span class="opt-sub">Not the twin — that was your pick</span></span></button>`;
+        return `<button class="option-btn face-btn" data-cand="${i}" ${revivePending ? "disabled" : ""}>
+          ${faceHTML(c.p.name, c.p.portrait)}<span class="opt-main"><span class="opt-name">${esc(c.p.name)}</span>
+          <span class="opt-sub">${esc(c.p.season)} · ${esc(c.p.team)} · ${esc(c.p.pos)}<br>${esc(statMini(c.p))}</span></span>
+        </button>`;
+      };
+      body += `<div class="options-grid">${cands.map(candBtn).join("")}</div>`;
+      if (revivePending) {
+        body += revivePromptHTML("tw", "twin", date, adPhase, "Revive for <b>one extra pick</b>. If that pick is wrong too, the game is over. The twin stays hidden unless you give up.");
+      } else {
+        body += `${hintBarHTML("twHint", "💡 Use hint — eliminate one candidate",
           cands.filter(c => c.idx !== pz.twin && !elim.includes(c.idx)).length <= 1 ? "Only one wrong candidate left — no more eliminations." : "")}
         <p class="small">One pick. Who is ${esc(anchor.name)}'s statistical twin?</p>`;
+      }
     } else {
       body += `${hardHints >= 1 ? `<div class="hint-row" style="margin-bottom:8px"><span class="hint-k">Hint</span><span>The twin played for <b>${esc(twin.team)}</b> (${esc(twin.season)}).</span></div>` : ""}
         ${hardHints >= 2 ? `<div class="hint-row" style="margin-bottom:8px"><span class="hint-k">Hint</span><span>The twin is a <b>${esc(twin.pos)}</b>.</span></div>` : ""}
@@ -554,7 +954,14 @@ async function gameTwin(date, archive) {
     $("#tabMc").addEventListener("click", () => { mode = "mc"; save(); render(); });
     $("#tabHard").addEventListener("click", () => { mode = "hard"; save(); render(); });
     if (done) {
-      $("#twShare").addEventListener("click", () => showModal(`<h3 style="margin-top:0">Share</h3>` + shareBlock("Stat Twin", date, outcomeText + hintsLine(hintsUsed))));
+      $("#twShare").addEventListener("click", () => showModal(`<h3 style="margin-top:0">Share</h3>` + shareBlock("Stat Twin", date, outcomeText + hintsLine(hintsUsed) + revivedLine(revivesUsed))));
+      return;
+    }
+    if (revivePending) {
+      wireRevivePrompt("tw", "twin", date,
+        () => adPhase, v => { adPhase = v; }, () => render(),
+        () => { revivesUsed++; revivePending = false; save(); render(); },
+        () => { revivePending = false; const c = pz.candidates.find(x => x.idx === wrongPick); if (c) finalizeMcPick(c); else { done = true; save(); render(); } });
       return;
     }
     const hb = $("#twHint");
@@ -573,16 +980,17 @@ async function gameTwin(date, archive) {
     if (mode === "mc") {
       $$(".option-btn").forEach(btn => btn.addEventListener("click", () => {
         const c = pz.candidates[Number(btn.dataset.cand)];
-        if (elim.includes(c.idx)) return;
-        const picked = players[c.idx];
+        if (elim.includes(c.idx) || c.idx === wrongPick) return;
         const correct = c.idx === pz.twin;
-        done = true; won = correct; pickedCand = c.idx;
-        outcomeText = correct
-          ? `Nailed it — ${esc(picked.name)} is the twin at ${c.sim.toFixed(1)}%.`
-          : `You picked ${esc(picked.name)} (${c.sim.toFixed(1)}% match) — close, but not the twin.`;
-        if (!archive) recordResult("twin", date, correct, `Stat Twin (${rotation}): ${correct ? "found" : "missed"} ${twin.name} ${twin.season} — ${pz.trueSim.toFixed(1)}%`);
-        save();
-        render();
+        if (!correct && revivesUsed < 1) {
+          /* A loss in MC earns a revive prompt before any reveal: one
+             revive, one extra pick; a second wrong pick ends it. */
+          wrongPick = c.idx; pickedCand = c.idx; revivePending = true;
+          save();
+          render();
+          return;
+        }
+        finalizeMcPick(c);
       }));
     } else {
       const search = $("#twSearch");
@@ -639,15 +1047,19 @@ async function gameThatGame(date, archive) {
   const pz = puzzleForDate(data.games, date);
   const MAX = 5;
   let guesses = [], finished = false, won = false, showWP = false, facts = 0, hintsUsed = 0, legacySummary = null;
+  let revivesUsed = 0, revivePending = false, adPhase = null;
   const play = getPlay("thatgame", date);
   if (play) {
     guesses = play.guesses || []; finished = !!play.finished; won = !!play.won;
     facts = play.facts || 0; hintsUsed = play.hintsUsed || 0;
+    revivesUsed = play.revivesUsed || 0; revivePending = !!play.revivePending;
   } else {
     const prior = legacyResult("thatgame", date);
     if (prior) { finished = true; won = prior.won; legacySummary = prior.summary; guesses = won ? [pz.id] : Array(MAX).fill("·"); }
   }
-  function save() { setPlay("thatgame", date, { guesses, finished, won, facts, hintsUsed }); }
+  function save() { setPlay("thatgame", date, { guesses, finished, won, facts, hintsUsed, revivesUsed, revivePending }); }
+  /* Revive: +1 extra guess per revive, max 2 revives. */
+  function maxGuesses() { return MAX + revivesUsed; }
   const winTeam = pz.finalHome > pz.finalAway ? pz.home : pz.away;
   const loseTeam = pz.finalHome > pz.finalAway ? pz.away : pz.home;
   const FACTS = [
@@ -666,7 +1078,7 @@ async function gameThatGame(date, archive) {
   }
   function shareText() {
     if (legacySummary) return legacySummary;
-    return `${won ? "📈 Got it in " + guesses.length + "/5" : "📉 Missed it"} — ${pz.label}${hintsLine(hintsUsed)}`;
+    return `${won ? "📈 Got it in " + guesses.length + "/" + maxGuesses() : "📉 Missed it"} — ${pz.label}${hintsLine(hintsUsed)}${revivedLine(revivesUsed)}`;
   }
   function render(msg, cls) {
     view.innerHTML = gameShell(g, date, archive, `
@@ -674,14 +1086,18 @@ async function gameThatGame(date, archive) {
       <div class="row-flex mt">
         <button class="btn ghost" id="tgToggle">${showWP ? "Show margin curve" : "Show win probability"}</button>
         <span class="small">Two anonymous teams. One unforgettable night.</span></div>
-      ${guessDots(guesses.length, MAX, won)}
+      ${guessDots(guesses.length, maxGuesses(), won)}
       <div class="hint-stack">${cluesHTML()}</div>
       ${facts ? `<div class="hint-stack">${Array.from({ length: facts }, (_, i) => `<div class="hint-row"><span class="hint-k">Hint</span><span>${FACTS[i]}</span></div>`).join("")}</div>` : ""}
       ${finished ? `
       <div class="result-hero"><p class="big">${won ? "📈 Called it!" : "📉 It was…"}</p>
       <p class="sub"><b>${esc(pz.label)}</b><br>Final: ${esc(pz.away)} ${pz.finalAway} @ ${esc(pz.home)} ${pz.finalHome}. ${esc(pz.stakes)}</p>
-      ${hintsUsed ? `<p class="sub">💡 Hints used: ${hintsUsed}</p>` : ""}</div>
+      ${hintsUsed ? `<p class="sub">💡 Hints used: ${hintsUsed}</p>` : ""}
+      ${revivesUsed ? `<p class="sub">🔁 Revived ×${revivesUsed}</p>` : ""}</div>
       <div class="row-flex" style="justify-content:center"><button class="btn" id="tgShare">Share result</button><a class="btn ghost" href="#/">All games</a></div>`
+      : revivePending ? `
+      ${revivePromptHTML("tg", "thatgame", date, adPhase, "Revive and get <b>1 extra guess</b> at naming this game. The answer stays hidden unless you give up.")}
+      <p class="feedback ${cls || ""}">${esc(msg || "")}</p>`
       : `
       ${hintBarHTML("tgHint", "💡 Use hint — reveal a team", facts >= FACTS.length ? "Both team hints are already revealed." : "")}
       <input class="guess-input" id="tgSearch" placeholder="Search the candidate games…" autocomplete="off" style="width:100%">
@@ -689,10 +1105,15 @@ async function gameThatGame(date, archive) {
       <p class="feedback ${cls || ""}">${esc(msg || "")}</p>`}
     `);
     $("#tgToggle").addEventListener("click", () => { showWP = !showWP; render(); });
+    if (revivePending && !finished) wireRevivePrompt("tg", "thatgame", date,
+      () => adPhase, v => { adPhase = v; }, () => render(),
+      () => { revivesUsed++; revivePending = false; save(); render("Revived — one extra guess.", "good"); },
+      () => { revivePending = false; finished = true; won = false; if (!archive) recordResult("thatgame", date, false, `Name That Game: missed (${pz.label})`); save(); render(); });
     if (finished) {
       $("#tgShare").addEventListener("click", () => showModal(`<h3 style="margin-top:0">Share</h3>` + shareBlock("Name That Game", date, shareText())));
       return;
     }
+    if (revivePending) return; // prompt is wired above; no guessing controls
     const hb = $("#tgHint");
     if (hb) hb.addEventListener("click", () => {
       if (!spendHint()) return;
@@ -707,8 +1128,15 @@ async function gameThatGame(date, archive) {
     }
     function guess(id) {
       if (id === pz.id) { guesses.push(id); won = true; finished = true; }
-      else { guesses.push(id); if (guesses.length >= MAX) { finished = true; } }
-      if (finished && !archive) recordResult("thatgame", date, won, `Name That Game: ${won ? "got it in " + guesses.length + "/5" : "missed"} (${pz.label})`);
+      else {
+        guesses.push(id);
+        if (guesses.length >= maxGuesses()) {
+          /* Out of guesses: revive prompt before any reveal (max 2). */
+          if (revivesUsed < 2) { revivePending = true; save(); return render("Out of guesses — revive, or give up and see the answer.", "bad"); }
+          finished = true;
+        }
+      }
+      if (finished && !archive) recordResult("thatgame", date, won, `Name That Game: ${won ? "got it in " + guesses.length + "/" + maxGuesses() : "missed"} (${pz.label})`);
       save();
       render(finished ? "" : "Not that game. A new clue is on the board.", "bad");
     }
@@ -723,13 +1151,25 @@ async function gameRunnerUp(date, archive) {
   const g = GAMES[3];
   const data = await loadData("runnerup");
   const pz = puzzleForDate(data.puzzles, date);
+  /* Option faces: verified portraits from the Shot Chart bank, matched on
+     player + season (that bank's portraits are season-verified). Anything
+     unmatched gets the initials fallback — coverage is small (~6%). */
+  const ruFaces = {};
+  ((await loadData("shots")).puzzles || []).forEach(p => { if (p.portrait) ruFaces[p.player + "|" + p.season] = p.portrait; });
   let stage = 0, won2 = false, won3 = false; // stage 0: guess 2nd; 1: bonus 3rd; 2: done
   let pick2 = null, pick3 = null, elim2 = [], elim3 = [], hintsUsed = 0;
+  /* Revive (interpretation, see BUILD_LOG): each stage is its own MC
+     question, so each stage can be revived ONCE — one extra pick on the
+     stage you failed. A second wrong pick on that stage fails it. */
+  let revivesUsed = 0, revivePending = false, revStageUsed = [false, false], wrongPick = null, adPhase = null;
   const play = getPlay("runnerup", date);
   if (play) {
     stage = play.stage || 0; won2 = !!play.won2; won3 = !!play.won3;
     pick2 = play.pick2 != null ? play.pick2 : null; pick3 = play.pick3 != null ? play.pick3 : null;
     elim2 = play.elim2 || []; elim3 = play.elim3 || []; hintsUsed = play.hintsUsed || 0;
+    revivesUsed = play.revivesUsed || 0; revivePending = !!play.revivePending;
+    revStageUsed = Array.isArray(play.revStageUsed) ? play.revStageUsed : [false, false];
+    wrongPick = play.wrongPick != null ? play.wrongPick : null;
   } else {
     const prior = legacyResult("runnerup", date);
     if (prior) {
@@ -738,12 +1178,48 @@ async function gameRunnerUp(date, archive) {
       won3 = /, 3rd ✓/.test(prior.summary);
     }
   }
-  function save() { setPlay("runnerup", date, { stage, won2, won3, pick2, pick3, elim2, elim3, hintsUsed, finished: stage === 2, won: won2 }); }
+  function save() { setPlay("runnerup", date, { stage, won2, won3, pick2, pick3, elim2, elim3, hintsUsed, revivesUsed, revivePending, revStageUsed, wrongPick, finished: stage === 2, won: won2 }); }
   const opts2 = seededShuffle([pz.second, pz.third, pz.field[3], pz.field[4]].filter(Boolean), date + "ru2");
   const opts3 = seededShuffle(pz.field.slice(2, 5), date + "ru3");
   function optBtn(o, elim, sub) {
-    if (elim.includes(o.player)) return `<button class="option-btn eliminated" disabled><span class="opt-name">${esc(o.player)}</span><span class="opt-sub">Eliminated by hint</span></button>`;
-    return `<button class="option-btn" data-p="${esc(o.player)}"><span class="opt-name">${esc(o.player)}</span>${sub ? `<span class="opt-sub">${sub}</span>` : ""}</button>`;
+    const face = faceHTML(o.player, ruFaces[o.player + "|" + pz.season]);
+    if (elim.includes(o.player)) return `<button class="option-btn face-btn eliminated" disabled>${face}<span class="opt-main"><span class="opt-name">${esc(o.player)}</span><span class="opt-sub">Eliminated by hint</span></span></button>`;
+    if (o.player === wrongPick) return `<button class="option-btn face-btn wrong" disabled>${face}<span class="opt-main"><span class="opt-name">${esc(o.player)}</span><span class="opt-sub">Not them — that was your pick</span></span></button>`;
+    return `<button class="option-btn face-btn" data-p="${esc(o.player)}" ${revivePending ? "disabled" : ""}>${face}<span class="opt-main"><span class="opt-name">${esc(o.player)}</span>${sub ? `<span class="opt-sub">${sub}</span>` : ""}</span></button>`;
+  }
+  function failStage() {
+    /* The stage's pick was wrong and no revive is left for it (or the
+       player gave up): only NOW is the stage's answer revealed. */
+    revivePending = false; wrongPick = null;
+    if (stage === 0) { won2 = false; stage = 1; }
+    else if (stage === 1) {
+      won3 = false; stage = 2;
+      if (!archive) recordResult("runnerup", date, won2, `Runner-Up ${pz.season} ${pz.award}: 2nd ${won2 ? "✓" : "✗"}${won3 ? ", 3rd ✓" : ""}`);
+    }
+    save();
+    render();
+  }
+  function pickStage(player) {
+    const correct = stage === 0 ? player === pz.second.player : player === pz.third.player;
+    if (stage === 0) pick2 = player; else pick3 = player;
+    if (correct) {
+      if (stage === 0) { won2 = true; stage = 1; }
+      else {
+        won3 = true; stage = 2;
+        if (!archive) recordResult("runnerup", date, won2, `Runner-Up ${pz.season} ${pz.award}: 2nd ${won2 ? "✓" : "✗"}${won3 ? ", 3rd ✓" : ""}`);
+      }
+      wrongPick = null;
+      save();
+      render();
+      return;
+    }
+    if (!revStageUsed[stage]) {
+      wrongPick = player; revivePending = true;
+      save();
+      render();
+      return;
+    }
+    failStage();
   }
   function render() {
     let body = `
@@ -754,25 +1230,41 @@ async function gameRunnerUp(date, archive) {
           <div class="small">…but who finished <b>second</b>?</div>
         </div></div></div>`;
     if (stage === 0) {
-      body += `<div class="options-grid">${opts2.map(o => optBtn(o, elim2, "Vote share: hidden until you pick")).join("")}</div>
-        ${hintBarHTML("ruHint", "💡 Use hint — eliminate one option",
-          opts2.filter(o => o.player !== pz.second.player && !elim2.includes(o.player)).length <= 1 ? "Only one wrong option left — no more eliminations." : "")}`;
+      body += `<div class="options-grid">${opts2.map(o => optBtn(o, elim2, "Vote share: hidden until you pick")).join("")}</div>`;
+      if (revivePending) {
+        body += revivePromptHTML("ru", "runnerup", date, adPhase, "Revive for <b>one extra pick</b> at who finished second. If that pick is wrong too, this stage is done. The answer stays hidden unless you give up.");
+      } else {
+        body += hintBarHTML("ruHint", "💡 Use hint — eliminate one option",
+          opts2.filter(o => o.player !== pz.second.player && !elim2.includes(o.player)).length <= 1 ? "Only one wrong option left — no more eliminations." : "");
+      }
     } else {
       body += `<p class="feedback ${won2 ? "good" : "bad"} mt">${won2 ? `✓ Second was ${esc(pz.second.player)} (${pz.second.share} share).` : `✗ Second was ${esc(pz.second.player)} (${pz.second.share} share) — you picked wrong.`}</p>`;
       if (stage === 1) {
         body += `<p class="mt"><b>Bonus:</b> who finished third?</p>
-          <div class="options-grid">${opts3.map(o => optBtn(o, elim3, "")).join("")}</div>
-          ${hintBarHTML("ruHint", "💡 Use hint — eliminate one option",
-            opts3.filter(o => o.player !== pz.third.player && !elim3.includes(o.player)).length <= 1 ? "Only one wrong option left — no more eliminations." : "")}`;
+          <div class="options-grid">${opts3.map(o => optBtn(o, elim3, "")).join("")}</div>`;
+        if (revivePending) {
+          body += revivePromptHTML("ru", "runnerup", date, adPhase, "Revive for <b>one extra pick</b> at who finished third. If that pick is wrong too, the game is over. The answer stays hidden unless you give up.");
+        } else {
+          body += hintBarHTML("ruHint", "💡 Use hint — eliminate one option",
+            opts3.filter(o => o.player !== pz.third.player && !elim3.includes(o.player)).length <= 1 ? "Only one wrong option left — no more eliminations." : "");
+        }
       } else {
         body += `<p class="feedback ${won3 ? "good" : "bad"}">${won3 ? `✓ Third was ${esc(pz.third.player)}. Full podium.` : `✗ Third was ${esc(pz.third.player)}.`}</p>
         <div class="result-hero"><p class="big">${won2 ? "🥈 Runner-Up found" : "🥈 Not this time"}</p>
         <p class="sub">${esc(pz.season)} ${esc(pz.award)}: 1. ${esc(pz.winner.player)} · 2. ${esc(pz.second.player)} · 3. ${esc(pz.third.player)}</p>
-        ${hintsUsed ? `<p class="sub">💡 Hints used: ${hintsUsed}</p>` : ""}</div>
+        ${hintsUsed ? `<p class="sub">💡 Hints used: ${hintsUsed}</p>` : ""}
+        ${revivesUsed ? `<p class="sub">🔁 Revived ×${revivesUsed}</p>` : ""}</div>
         <div class="row-flex" style="justify-content:center"><button class="btn" id="ruShare">Share result</button><a class="btn ghost" href="#/">All games</a></div>`;
       }
     }
     view.innerHTML = gameShell(g, date, archive, body);
+    if (revivePending) {
+      wireRevivePrompt("ru", "runnerup", date,
+        () => adPhase, v => { adPhase = v; }, () => render(),
+        () => { revStageUsed[stage] = true; revivesUsed++; revivePending = false; save(); render(); },
+        () => failStage());
+      return;
+    }
     const hb = $("#ruHint");
     if (hb) hb.addEventListener("click", () => {
       if (!spendHint()) return;
@@ -787,22 +1279,11 @@ async function gameRunnerUp(date, archive) {
       save();
       render();
     });
-    if (stage === 0) $$(".option-btn").forEach(b => b.addEventListener("click", () => {
+    if (stage === 0 || stage === 1) $$(".option-btn").forEach(b => b.addEventListener("click", () => {
       if (b.disabled) return;
-      pick2 = b.dataset.p;
-      won2 = pick2 === pz.second.player; stage = 1;
-      save();
-      render();
+      pickStage(b.dataset.p);
     }));
-    else if (stage === 1) $$(".option-btn").forEach(b => b.addEventListener("click", () => {
-      if (b.disabled) return;
-      pick3 = b.dataset.p;
-      won3 = pick3 === pz.third.player; stage = 2;
-      if (!archive) recordResult("runnerup", date, won2, `Runner-Up ${pz.season} ${pz.award}: 2nd ${won2 ? "✓" : "✗"}${won3 ? ", 3rd ✓" : ""}`);
-      save();
-      render();
-    }));
-    else { const sh = $("#ruShare"); if (sh) sh.addEventListener("click", () => showModal(`<h3 style="margin-top:0">Share</h3>` + shareBlock("Runner-Up", date, `🥈 ${pz.season} ${pz.award} — 2nd: ${won2 ? "✓" : "✗"} · 3rd: ${won3 ? "✓" : "✗"}${hintsLine(hintsUsed)}`))); }
+    else { const sh = $("#ruShare"); if (sh) sh.addEventListener("click", () => showModal(`<h3 style="margin-top:0">Share</h3>` + shareBlock("Runner-Up", date, `🥈 ${pz.season} ${pz.award} — 2nd: ${won2 ? "✓" : "✗"} · 3rd: ${won3 ? "✓" : "✗"}${hintsLine(hintsUsed)}${revivedLine(revivesUsed)}`))); }
   }
   render();
 }
@@ -836,10 +1317,15 @@ async function gameTree(date, archive) {
   const totalBlanks = tree.nodes.filter(n => n.type === "blank").length;
   let checked = false, score = 0, blanks = totalBlanks;
   let sel = {}, hinted = {}, hintsUsed = 0, legacySummary = null;
+  /* Revive: an imperfect first check offers ONE extra check via revive.
+     While the prompt is pending only the total score shows — the per-node
+     ✓/✗ reveal (the actual answers) waits for give-up or the 2nd check. */
+  let revivesUsed = 0, revivePending = false, treeRevived = false, adPhase = null;
   const play = getPlay("tree", date);
   if (play) {
     checked = !!play.checked; score = play.score || 0;
     sel = play.sel || {}; hinted = play.hinted || {}; hintsUsed = play.hintsUsed || 0;
+    revivesUsed = play.revivesUsed || 0; revivePending = !!play.revivePending; treeRevived = !!play.treeRevived;
   } else {
     const prior = legacyResult("tree", date);
     if (prior) {
@@ -848,7 +1334,7 @@ async function gameTree(date, archive) {
       score = m ? Number(m[1]) : 0;
     }
   }
-  function save() { setPlay("tree", date, { sel, checked, score, hinted, hintsUsed, finished: checked, won: checked && score === totalBlanks }); }
+  function save() { setPlay("tree", date, { sel, checked, score, hinted, hintsUsed, revivesUsed, revivePending, treeRevived, finished: checked, won: checked && score === totalBlanks }); }
   function render() {
     blanks = totalBlanks;
     const hide = checked ? [] : tree.nodes.filter(n => n.type === "blank").map(n => n.answer);
@@ -856,7 +1342,7 @@ async function gameTree(date, archive) {
     const info = hintInfo();
     let body = isSunday ? "" : `<p class="small mb">🌳 Trade Tree is the Sunday feature — you're playing this week's tree in free play.</p>`;
     body += `<h3 style="margin:4px 0">${esc(tx(tree.title))}</h3><p class="small">${esc(tx(tree.intro))}</p>`;
-    if (!checked) {
+    if (!checked && !revivePending) {
       body += `<div class="hint-bar"><span class="hint-bal">💡 ${info.balance} hint${info.balance === 1 ? "" : "s"} left${info.premium ? " · Premium daily" : ""}</span>
         <span class="small">Spend 1 hint on any blank below to reveal its first letters and length.</span>
         ${info.balance <= 0 ? `<span class="small">${info.premium ? "Out of hints — Premium hints reset to 3 tomorrow." : `Out of hints — free hints refill to 3 on ${fmtDate(info.nextRefill)}. Premium members get 3 hints every day.`}</span>` : ""}</div>`;
@@ -876,22 +1362,35 @@ async function gameTree(date, archive) {
           reveal = ok ? `<div class="tn-note">✓ Correct.</div>` : `<div class="tn-note">✗ It was <b>${esc(n.answer)}</b>.</div>`;
         }
         body += `<div class="tree-node ${cls}"><div class="tn-what">❓ Who's missing?</div><div class="tn-note">${esc(tx(n.note))}</div>
-          <select class="blank-select" id="blank${i}" ${checked ? "disabled" : ""}>
+          <select class="blank-select" id="blank${i}" ${checked || revivePending ? "disabled" : ""}>
             <option value="">Choose the player…</option>
             ${seededShuffle(n.options.map(o => o.trim()), tree.id + i).map(o => `<option ${o === cur ? "selected" : ""} value="${esc(o)}">${esc(o)}</option>`).join("")}
           </select>${reveal}
-          ${checked ? "" : hinted[i]
+          ${checked || revivePending ? "" : hinted[i]
             ? `<div class="tn-note">💡 ${esc(blankHintText(n.answer))}</div>`
             : `<button type="button" class="btn ghost small-btn tree-hint" data-i="${i}" ${info.balance <= 0 ? "disabled" : ""}>💡 Hint — first letters</button>`}</div>`;
       }
     });
     body += `</div>`;
-    if (!checked) body += `<button class="btn" id="treeCheck">Check my tree</button>`;
+    if (revivePending) {
+      body += `<div class="result-hero"><p class="big">🌳 ${score}/${blanks} links right</p>
+        <p class="sub">Not perfect — but which links are wrong stays hidden unless you give up.</p></div>
+        ${revivePromptHTML("tree", "tree", date, adPhase, "Revive for <b>one extra check</b>: your selections stay in place, fix what you think is wrong and check once more. A second imperfect check ends the game.")}`;
+    }
+    else if (!checked) body += `<button class="btn" id="treeCheck">Check my tree</button>`;
     else body += `<div class="result-hero"><p class="big">🌳 ${score}/${blanks} links right</p>
       <p class="sub">${esc(data.note)}</p>
-      ${hintsUsed ? `<p class="sub">💡 Hints used: ${hintsUsed}</p>` : ""}</div>
+      ${hintsUsed ? `<p class="sub">💡 Hints used: ${hintsUsed}</p>` : ""}
+      ${revivesUsed ? `<p class="sub">🔁 Revived ×${revivesUsed}</p>` : ""}</div>
       <div class="row-flex" style="justify-content:center"><button class="btn" id="trShare">Share result</button><a class="btn ghost" href="#/">All games</a></div>`;
     view.innerHTML = gameShell(g, date, archive, body);
+    if (revivePending) {
+      wireRevivePrompt("tree", "tree", date,
+        () => adPhase, v => { adPhase = v; }, () => render(),
+        () => { treeRevived = true; revivesUsed++; revivePending = false; save(); render(); },
+        () => { revivePending = false; checked = true; if (!archive && isSunday) recordResult("tree", date, score === totalBlanks, `Trade Tree "${tree.title}": ${score}/${totalBlanks} links`); save(); render(); });
+      return;
+    }
     $$(".blank-select").forEach(s => s.addEventListener("change", () => {
       sel[s.id.replace("blank", "")] = s.value;
       save();
@@ -909,6 +1408,14 @@ async function gameTree(date, archive) {
       });
       score = 0;
       tree.nodes.forEach((n, i) => { if (n.type === "blank" && sel[i] === n.answer) score++; });
+      if (score < totalBlanks && !treeRevived) {
+        /* Imperfect check: revive prompt first — total score only, no
+           per-node reveal yet. */
+        revivePending = true;
+        save();
+        render();
+        return;
+      }
       checked = true;
       if (!archive && isSunday) recordResult("tree", date, score === blanks, `Trade Tree "${tree.title}": ${score}/${blanks} links`);
       save();
@@ -916,7 +1423,7 @@ async function gameTree(date, archive) {
     });
     const sh = $("#trShare");
     if (sh) sh.addEventListener("click", () => showModal(`<h3 style="margin-top:0">Share</h3>` + shareBlock("Trade Tree", date,
-      legacySummary || `🌳 "${tree.title}" — ${score}/${blanks} links right${hintsLine(hintsUsed)}`)));
+      legacySummary || `🌳 "${tree.title}" — ${score}/${blanks} links right${hintsLine(hintsUsed)}${revivedLine(revivesUsed)}`)));
   }
   render();
 }
@@ -970,6 +1477,7 @@ function renderAbout() {
   <p class="small"><b>🌳 Trade Tree</b> — hand-curated headline assets of each deal, checked against the documented transaction record. Minor pieces are omitted for playability, and the game says so.</p>
   <p class="small"><b>Portraits</b> — official NBA media-day headshots, used only when verified to match the puzzle's season and team. If we can't verify the era, the puzzle ships without a face rather than with the wrong one.</p>
   <p class="small"><b>💡 Hints &amp; one attempt</b> — every puzzle is one attempt: finish it and it stays finished, leave mid-game and you resume where you left off. Hints are shared across all games — free players get 3 hints, refilled back to 3 every two weeks; Premium members get 3 fresh hints every day. Using a hint is noted on your result.</p>
+  <p class="small"><b>🔁 Revives</b> — lose a game and you're offered a revive before the answer is revealed: watch an ad (simulated in this preview) to keep playing. Premium members get one free revive per game per day, no ad. What a revive grants depends on the game — extra guesses in Shot Chart Easy and Name That Game, one extra pick in Stat Twin and Runner-Up, a heart refill in Shot Chart Hard (where each revive also costs points: 10 for an ad revive, 5 for a Premium free one), one extra check in Trade Tree. Revives are noted on your result.</p>
   <div class="yt-box"><div><b>Watch NBAnalytics on YouTube</b><span>The NBA analytics channel behind CheckBall — new videos and Shorts every week.</span></div><a class="btn yt-btn" href="https://www.youtube.com/@NBAnalytics23" target="_blank" rel="noopener">▶ @NBAnalytics23</a></div>
   <p class="small">CheckBall is a fan project. Not affiliated with the NBA.</p></div>`;
 }
