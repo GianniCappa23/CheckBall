@@ -166,3 +166,19 @@ select.blank-select{width:100%;margin-top:8px;background:var(--panel);color:var(
   color:var(--chalk);padding:10px 14px;text-align:left;font-size:.95rem}
 .search-item:hover{background:var(--panel2)}
 .search-item span{color:var(--dim);font-size:.84rem}
+
+/* autocomplete combobox (Shot Chart guess box, Stat Twin hard-mode search) */
+.combo{position:relative;display:flex}
+.guess-form .combo{flex:1;min-width:200px}
+.combo .guess-input{flex:1;min-width:0}
+.combo-drop{position:absolute;top:calc(100% + 6px);left:0;right:0;z-index:60;background:var(--panel2);
+  border:1px solid var(--line);border-radius:10px;max-height:320px;overflow:auto;
+  box-shadow:0 14px 34px rgba(0,0,0,.55)}
+.combo-item{display:flex;justify-content:space-between;align-items:center;gap:10px;width:100%;min-height:48px;
+  padding:10px 14px;background:transparent;border:none;border-bottom:1px solid var(--line);
+  color:var(--chalk);font-size:1rem;text-align:left;cursor:pointer}
+.combo-item:last-child{border-bottom:none}
+.combo-item:hover,.combo-item.active{background:var(--panel)}
+.combo-item .combo-name{font-weight:600}
+.combo-item .combo-sub{color:var(--dim);font-size:.84rem;white-space:nowrap}
+.combo-empty{padding:12px 14px;color:var(--dim);font-size:.9rem}

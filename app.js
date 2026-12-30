@@ -157,6 +157,72 @@ function blankHintText(answer) {
   return `Starts with ${initials} — ${words.length} word${words.length > 1 ? "s" : ""}, ${letters} letters.`;
 }
 
+/* ---------- shared autocomplete combobox ----------
+   HoopGrids-style guessing menu: type to filter, tap/click a row or use
+   ↑/↓ + Enter to pick. getItems(query) returns matches as
+   [{primary, secondary, value}]; onPick(item) decides what a pick means
+   (fill the input, submit a selection…). Used by Shot Chart's guess box
+   and Stat Twin hard mode's player search. */
+function attachCombobox(input, drop, getItems, onPick) {
+  const wrap = input.parentElement;
+  let items = [], active = -1, open = false, suppressFocus = false;
+  function close() {
+    open = false; active = -1;
+    drop.classList.add("hidden"); drop.innerHTML = "";
+    input.setAttribute("aria-expanded", "false");
+  }
+  function render() {
+    const q = input.value.trim();
+    if (!q) return close();
+    items = getItems(q);
+    open = true;
+    drop.classList.remove("hidden");
+    input.setAttribute("aria-expanded", "true");
+    if (!items.length) {
+      active = -1;
+      drop.innerHTML = `<div class="combo-empty">No players match &ldquo;${esc(q)}&rdquo; — check the spelling, or try just a surname.</div>`;
+      return;
+    }
+    drop.innerHTML = items.map((it, i) => `<button type="button" class="combo-item${i === active ? " active" : ""}" data-i="${i}" role="option" aria-selected="${i === active}">
+      <span class="combo-name">${esc(it.primary)}</span>${it.secondary ? `<span class="combo-sub">${esc(it.secondary)}</span>` : ""}</button>`).join("");
+    $$(".combo-item", drop).forEach(b => b.addEventListener("click", () => pick(Number(b.dataset.i))));
+  }
+  function pick(i) {
+    const it = items[i];
+    if (!it) return;
+    close();
+    suppressFocus = true; // the focus() below must not re-open the menu
+    onPick(it);
+    input.focus();
+  }
+  input.addEventListener("input", () => { active = -1; render(); });
+  input.addEventListener("focus", () => {
+    if (suppressFocus) { suppressFocus = false; return; }
+    if (input.value.trim()) render();
+  });
+  input.addEventListener("keydown", e => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      if (!open) render();
+      if (!open || !items.length) return;
+      e.preventDefault();
+      active = e.key === "ArrowDown" ? (active + 1) % items.length : (active - 1 + items.length) % items.length;
+      render();
+      const el = drop.querySelector(".combo-item.active");
+      if (el && el.scrollIntoView) el.scrollIntoView({ block: "nearest" });
+    } else if (e.key === "Enter") {
+      if (open && active >= 0) { e.preventDefault(); pick(active); }
+    } else if (e.key === "Escape") {
+      close();
+    }
+  });
+  const onDocClick = e => {
+    if (!input.isConnected) { document.removeEventListener("click", onDocClick); return; }
+    if (open && wrap && !wrap.contains(e.target)) close();
+  };
+  document.addEventListener("click", onDocClick);
+  return { close };
+}
+
 /* ---------- modal / share ---------- */
 function showModal(html) { const m = $("#modal"); m.innerHTML = `<div class="modal-card">${html}</div>`; m.classList.remove("hidden"); }
 function hideModal() { $("#modal").classList.add("hidden"); }
@@ -283,7 +349,19 @@ async function gameShotChart(date, archive) {
   const data = await loadData("shots");
   const pz = puzzleForDate(data.puzzles, date);
   const MAX = 6;
-  const nameList = [...new Set(data.puzzles.map(p => p.player))];
+  /* Guessing menu is fed by the full Stat Twin player pool (every qualified
+     player-season), not just the puzzle bank — same data file, cached. */
+  const poolRows = ((await loadData("twin_players")).players || []).map(p => Array.isArray(p)
+    ? { name: p[0], season: p[1], team: p[2], pos: p[3] } : p);
+  function scItems(q) {
+    const ql = q.toLowerCase();
+    const wordStart = r => r.name.toLowerCase().split(/\s+/).some(w => w.startsWith(ql)) ? 0 : 1;
+    return poolRows
+      .filter(r => r.name.toLowerCase().includes(ql))
+      .sort((a, b) => wordStart(a) - wordStart(b) || b.season.localeCompare(a.season))
+      .slice(0, 12)
+      .map(r => ({ primary: r.name, secondary: `${r.season} · ${r.team} · ${r.pos}`, value: r.name }));
+  }
   let guesses = [], wrong = 0, bonus = 0, finished = false, won = false, hintsUsed = 0, legacySummary = null;
   const play = getPlay("shotchart", date);
   if (play) {
@@ -339,8 +417,10 @@ async function gameShotChart(date, archive) {
       <div class="hint-stack">${hintsHTML()}</div>
       ${finished ? resultHTML() : `
       <form class="guess-form" id="scForm">
-        <input class="guess-input" id="scGuess" list="scNames" placeholder="Whose season is this?" autocomplete="off">
-        <datalist id="scNames">${nameList.map(n => `<option value="${esc(n)}">`).join("")}</datalist>
+        <div class="combo">
+          <input class="guess-input" id="scGuess" placeholder="Whose season is this?" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="scDrop" aria-autocomplete="list">
+          <div class="combo-drop hidden" id="scDrop" role="listbox"></div>
+        </div>
         <button class="btn" type="submit">Guess (${guesses.length}/${MAX})</button>
       </form>
       ${hintBarHTML("scHint", "💡 Use hint — unlock the next layer", unlocked() >= 4 ? "Every hint layer is already unlocked." : "")}
@@ -356,7 +436,11 @@ async function gameShotChart(date, archive) {
     });
     const sh = $("#scShare");
     if (sh) sh.addEventListener("click", () => showModal(`<h3 style="margin-top:0">Share</h3>` + shareBlock("Shot Chart", date, shareText())));
-    const inp = $("#scGuess"); if (inp) inp.focus();
+    const inp = $("#scGuess");
+    if (inp) {
+      attachCombobox(inp, $("#scDrop"), scItems, it => { inp.value = it.value; });
+      inp.focus();
+    }
   }
   function finish(didWin) {
     finished = true; won = didWin;
@@ -460,8 +544,10 @@ async function gameTwin(date, archive) {
         ${hardHints >= 2 ? `<div class="hint-row" style="margin-bottom:8px"><span class="hint-k">Hint</span><span>The twin is a <b>${esc(twin.pos)}</b>.</span></div>` : ""}
         ${hintBarHTML("twHint", hardHints === 0 ? "💡 Use hint — reveal the twin's team" : "💡 Use hint — reveal the twin's position",
           hardHints >= 2 ? "Both hard-mode hints are revealed." : "")}
-        <input class="guess-input" id="twSearch" placeholder="Search any player-season in the dataset…" autocomplete="off" style="width:100%">
-        <div class="search-list mt" id="twList"></div>
+        <div class="combo">
+          <input class="guess-input" id="twSearch" placeholder="Search any player-season in the dataset…" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="twDrop" aria-autocomplete="list">
+          <div class="combo-drop hidden" id="twDrop" role="listbox"></div>
+        </div>
         <p class="small mt">Pick any player-season. You're scored on how close your pick's similarity is to the true twin's.</p>`;
     }
     view.innerHTML = gameShell(g, date, archive, body);
@@ -499,14 +585,7 @@ async function gameTwin(date, archive) {
         render();
       }));
     } else {
-      const list = $("#twList"), search = $("#twSearch");
-      function drawList(q) {
-        const items = players.map((p, i) => ({ p, i })).filter(x =>
-          !q || x.p.name.toLowerCase().includes(q.toLowerCase())).slice(0, 40);
-        list.innerHTML = items.map(x => `<button class="search-item" data-i="${x.i}">${esc(x.p.name)} <span>${esc(x.p.season)} · ${esc(x.p.team)}</span></button>`).join("")
-          || `<p class="small" style="padding:12px">No matches in the dataset.</p>`;
-        $$(".search-item", list).forEach(b => b.addEventListener("click", () => pickHard(Number(b.dataset.i))));
-      }
+      const search = $("#twSearch");
       function pickHard(i) {
         const pick = players[i];
         const simPick = simFromVecs(anchor.vec, pick.vec);
@@ -519,8 +598,13 @@ async function gameTwin(date, archive) {
         save();
         render();
       }
-      search.addEventListener("input", () => drawList(search.value));
-      drawList("");
+      attachCombobox(search, $("#twDrop"), q => {
+        const ql = q.toLowerCase();
+        return players.map((p, i) => ({ p, i }))
+          .filter(x => x.p.name.toLowerCase().includes(ql))
+          .slice(0, 40)
+          .map(x => ({ primary: x.p.name, secondary: `${x.p.season} · ${x.p.team}`, value: x.i }));
+      }, it => pickHard(it.value));
     }
   }
   render();
