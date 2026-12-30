@@ -1,4 +1,5 @@
 const psrc = p => (window.PORTRAITS && window.PORTRAITS[p]) || p;
+const ssrc = p => (window.SILHOUETTES && window.SILHOUETTES[p]) || p;
 "use strict";
 /* CheckBall — daily NBA games. All puzzle data is pre-harvested real data. */
 const $ = (s, el) => (el || document).querySelector(s);
@@ -176,8 +177,9 @@ function guessDots(used, total, won) {
 function courtSVG(shots, reveal) {
   const pts = shots.filter(s => s[1] <= 430).map(s => {
     const x = s[0] + 250, y = 427.5 - s[1];
-    const c = reveal ? (s[2] ? "#3ecf6e" : "#f4536a") : (s[2] ? "#ffb59d" : "#7d8aa0");
-    return `<circle cx="${x}" cy="${y}" r="3.1" fill="${c}" opacity="0.55"/>`;
+    if (s[2]) return `<circle cx="${x}" cy="${y}" r="3.1" fill="#3ecf6e" opacity="0.6"/>`;
+    const d = 2.9;
+    return `<path d="M${(x - d).toFixed(1)} ${(y - d).toFixed(1)} L${(x + d).toFixed(1)} ${(y + d).toFixed(1)} M${(x + d).toFixed(1)} ${(y - d).toFixed(1)} L${(x - d).toFixed(1)} ${(y + d).toFixed(1)}" stroke="#f4536a" stroke-width="1.6" stroke-linecap="round" fill="none" opacity="0.7"/>`;
   }).join("");
   return `<svg viewBox="0 0 500 470" width="100%" role="img" aria-label="Shot chart">
     <rect x="1" y="1" width="498" height="468" fill="none" stroke="#39445a" stroke-width="2"/>
@@ -190,7 +192,7 @@ function courtSVG(shots, reveal) {
     <circle cx="250" cy="422.5" r="8" fill="none" stroke="#ff6b35" stroke-width="2.5"/>
     <circle cx="250" cy="0" r="60" fill="none" stroke="#39445a" stroke-width="2"/>
     ${pts}</svg>
-  <p class="kbd-note">Orange dots went in, grey dots missed. Full-court heaves beyond half-court aren't plotted.</p>`;
+  <p class="kbd-note">Green circles went in, red X's missed. Full-court heaves beyond half-court aren't plotted.</p>`;
 }
 
 async function gameShotChart(date, archive) {
@@ -211,12 +213,14 @@ async function gameShotChart(date, archive) {
     const statsRow = `<div class="hint-row ${unlocked >= 2 || finished ? "" : "locked"}"><span class="hint-k">Stat line</span><span>${unlocked >= 2 || finished ? esc(statLine) : "Locked"}</span></div>`;
     const accRow = `<div class="hint-row ${unlocked >= 3 || finished ? "" : "locked"}"><span class="hint-k">That year</span><span>${unlocked >= 3 || finished ? esc(pz.accolades.join(" · ")) : "Locked"}</span></div>`;
     let sil;
-    if (pz.portrait) {
-      sil = (unlocked >= 4 || finished)
-        ? `<img src="${esc(psrc(pz.portrait))}" alt="Player silhouette" style="height:170px;filter:brightness(0) contrast(1.3)">`
-        : "Locked";
+    if (!(unlocked >= 4 || finished)) {
+      sil = "Locked";
+    } else if (finished && pz.portrait) {
+      sil = `<img src="${esc(psrc(pz.portrait))}" alt="${esc(pz.player)}" style="height:170px">`;
+    } else if (pz.silhouette) {
+      sil = `<img src="${esc(ssrc(pz.silhouette))}" alt="Player silhouette" style="height:170px">`;
     } else {
-      sil = (unlocked >= 4 || finished) ? `No era portrait on file — bonus hint: he did this for the ${esc(pz.team)}.` : "Locked";
+      sil = `No era portrait on file — bonus hint: he did this for the ${esc(pz.team)}.`;
     }
     const silRow = `<div class="hint-row ${unlocked >= 4 || finished ? "" : "locked"}"><span class="hint-k">Silhouette</span><span>${sil}</span></div>`;
     rows.push(seasonRow, statsRow, accRow, silRow);
@@ -505,6 +509,26 @@ async function gameRunnerUp(date, archive) {
 }
 
 /* ================= TRADE TREE ================= */
+/* Replace an unsolved blank's full name / surname / first name with ??? so a
+   tree's own narration can't give the answer away. Surname redaction skips a
+   name directly preceded by another name (e.g. "Pau Gasol" stays intact when
+   the blank is Marc Gasol). */
+function redactNames(text, answers) {
+  let out = String(text == null ? "" : text);
+  const escRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  for (const ans of answers) {
+    const tokens = ans.replace(/\./g, "").split(/\s+/).filter(w => !/^(jr|sr|ii|iii|iv)$/i.test(w));
+    if (!tokens.length) continue;
+    const first = tokens[0], surname = tokens[tokens.length - 1];
+    out = out.replace(new RegExp("\\b" + escRe(ans) + "\\b", "gi"), "???");
+    if (surname.length > 2 && surname !== first)
+      out = out.replace(new RegExp("(?<![A-Z][a-z]+ )\\b(?:" + escRe(surname) + "|" + escRe(surname.toLowerCase()) + ")\\b", "g"), "???");
+    if (first.length > 2 && first !== surname)
+      out = out.replace(new RegExp("\\b" + escRe(first) + "\\b", "gi"), "???");
+  }
+  return out;
+}
+
 async function gameTree(date, archive) {
   const g = GAMES[4];
   const data = await loadData("trees");
@@ -513,12 +537,16 @@ async function gameTree(date, archive) {
   let checked = false, score = 0, blanks = 0;
   function render() {
     blanks = tree.nodes.filter(n => n.type === "blank").length;
+    const hide = checked ? [] : tree.nodes.filter(n => n.type === "blank").map(n => n.answer);
+    const tx = t => redactNames(t, hide);
     let body = isSunday ? "" : `<p class="small mb">🌳 Trade Tree is the Sunday feature — you're playing this week's tree in free play.</p>`;
-    body += `<h3 style="margin:4px 0">${esc(tree.title)}</h3><p class="small">${esc(tree.intro)}</p><div class="tree-chain">`;
+    body += `<h3 style="margin:4px 0">${esc(tx(tree.title))}</h3><p class="small">${esc(tx(tree.intro))}</p><div class="tree-chain">`;
     tree.nodes.forEach((n, i) => {
       if (i > 0) body += `<div class="tree-link"></div>`;
       if (n.type === "fixed") {
-        body += `<div class="tree-node"><div class="tn-what">${esc(n.what)}</div><div class="tn-note">${esc(n.note)}</div></div>`;
+        const what = tx(!checked && n.teaserWhat ? n.teaserWhat : n.what);
+        const note = tx(!checked && n.teaserNote ? n.teaserNote : n.note);
+        body += `<div class="tree-node"><div class="tn-what">${esc(what)}</div><div class="tn-note">${esc(note)}</div></div>`;
       } else {
         const sel = $(`#blank${i}`) ? $(`#blank${i}`).value : "";
         let cls = "blank-node", reveal = "";
@@ -526,7 +554,7 @@ async function gameTree(date, archive) {
           const ok = sel === n.answer; cls = ok ? "right" : "missed";
           reveal = ok ? `<div class="tn-note">✓ Correct.</div>` : `<div class="tn-note">✗ It was <b>${esc(n.answer)}</b>.</div>`;
         }
-        body += `<div class="tree-node ${cls}"><div class="tn-what">❓ Who's missing?</div><div class="tn-note">${esc(n.note)}</div>
+        body += `<div class="tree-node ${cls}"><div class="tn-what">❓ Who's missing?</div><div class="tn-note">${esc(tx(n.note))}</div>
           <select class="blank-select" id="blank${i}" ${checked ? "disabled" : ""}>
             <option value="">Choose the player…</option>
             ${seededShuffle(n.options.map(o => o.trim()), tree.id + i).map(o => `<option ${o === sel ? "selected" : ""} value="${esc(o)}">${esc(o)}</option>`).join("")}
