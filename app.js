@@ -970,6 +970,7 @@ function renderAbout() {
   <p class="small"><b>🌳 Trade Tree</b> — hand-curated headline assets of each deal, checked against the documented transaction record. Minor pieces are omitted for playability, and the game says so.</p>
   <p class="small"><b>Portraits</b> — official NBA media-day headshots, used only when verified to match the puzzle's season and team. If we can't verify the era, the puzzle ships without a face rather than with the wrong one.</p>
   <p class="small"><b>💡 Hints &amp; one attempt</b> — every puzzle is one attempt: finish it and it stays finished, leave mid-game and you resume where you left off. Hints are shared across all games — free players get 3 hints, refilled back to 3 every two weeks; Premium members get 3 fresh hints every day. Using a hint is noted on your result.</p>
+  <div class="yt-box"><div><b>Watch NBAnalytics on YouTube</b><span>The NBA analytics channel behind CheckBall — new videos and Shorts every week.</span></div><a class="btn yt-btn" href="https://www.youtube.com/@NBAnalytics23" target="_blank" rel="noopener">▶ @NBAnalytics23</a></div>
   <p class="small">CheckBall is a fan project. Not affiliated with the NBA.</p></div>`;
 }
 
