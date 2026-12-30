@@ -809,7 +809,22 @@ async function portraitForName(name) {
   }
   const shots = (await loadData("shots")).puzzles || [];
   for (const p of shots) if (p.portrait && normName(p.player) === want) return p.portrait;
-  return null;
+  return brPhotoForName(name);
+}
+/* Basketball-Reference headshot map (Stage 1 image harvest, 30 Dec
+   2026): data/player_photos.json maps normName(player) -> BR headshot
+   URL for every player identity-matched to BR (name + career-span
+   verified; placeholder silhouettes rejected at harvest). It is the
+   LAST resort in every face chain — Shot Chart bank portraits and NBA
+   CDN headshots keep precedence — consulted before initials. */
+async function brPhotoForName(name) {
+  if (!name) return null;
+  let map = null;
+  try { map = await loadData("player_photos"); } catch (e) { return null; }
+  return (map && map[normName(name)]) || null;
+}
+async function playerPhotoMap() {
+  try { return (await loadData("player_photos")) || {}; } catch (e) { return {}; }
 }
 document.addEventListener("click", e => { if (e.target.id === "modal") hideModal(); });
 async function copyText(t) {
@@ -1731,6 +1746,10 @@ async function gameTwin(date, archive) {
     vec: p[4].split(",").map(x => Number(x) / 100),
     stats: { PTS: p[5][0], TRB: p[5][1], AST: p[5][2], STL: p[5][3], BLK: p[5][4], "FG%": p[5][5], "3P%": p[5][6], "FT%": p[5][7], "eFG%": p[5][8], MP: p[5][9] },
     portrait: p[6] || undefined } : p);
+  /* BR headshot map fills any row the CDN pass left faceless (identity
+     aid only — never another player; see brPhotoForName). */
+  const photoMap = await playerPhotoMap();
+  for (const p of players) if (!p.portrait) { const u = photoMap[normName(p.name)]; if (u) p.portrait = u; }
   const rotation = dayNumber(date) % 2 === 0 ? "era" : "current";
   const bank = twins[rotation] && twins[rotation].length ? twins[rotation] : twins.era;
   /* Owner addition (30 Dec 2026): Hard mode serves a DIFFERENT puzzle
@@ -2378,20 +2397,26 @@ async function gameRunnerUp(date, archive) {
   const g = GAMES[3];
   const data = await loadData("runnerup");
   const pz = puzzleForDate(data.puzzles, date);
-  /* Option faces, matched by exact player NAME (identity aid — the face
+  /* Option faces, matched by player NAME (identity aid — the face
      may be from another season, but never another person): first the Shot
      Chart bank's era portraits, then the twin pool's headshots (current
-     CDN faces for active players, older pool portraits). Anything
-     unmatched gets the initials fallback. Coverage after the Dec 2026
-     portrait pass: ~375 of 972 option slots (was 59 with season-exact
-     matching). Same-name different-person traps (Gary Payton Sr/Jr,
-     Ron Harper Sr/Jr) have no source portrait and stay initials. */
+     CDN faces for active players, older pool portraits), then the BR
+     headshot map (Stage 1 harvest: name + career-span verified matches,
+     placeholder silhouettes rejected). Anything still unmatched gets the
+     initials fallback. Same-name different-person traps (Gary Payton
+     Sr/Jr, Ron Harper Sr/Jr) are resolved by career span in the BR map
+     or stay initials. */
   const ruFaces = {};
   ((await loadData("shots")).puzzles || []).forEach(p => { if (p.portrait && !(p.player in ruFaces)) ruFaces[p.player] = p.portrait; });
   ((await loadData("twin_players")).players || []).forEach(p => {
     const nm = Array.isArray(p) ? p[0] : p.name, pt = Array.isArray(p) ? p[6] : p.portrait;
     if (nm && pt && !(nm in ruFaces)) ruFaces[nm] = pt;
   });
+  /* Third source: the BR headshot map (Stage 1 harvest), keyed by
+     normName — ruFace() consults it after the two raw-name banks, so
+     existing precedence is untouched. */
+  const photoMap = await playerPhotoMap();
+  const ruFace = n => ruFaces[n] || photoMap[normName(n)] || null;
   let stage = 0, won2 = false, won3 = false; // stage 0: guess 2nd; 1: bonus 3rd; 2: done
   let pick2 = null, pick3 = null, elim2 = [], elim3 = [], hintsUsed = 0;
   /* Revive (interpretation, see BUILD_LOG): each stage is its own MC
@@ -2428,7 +2453,7 @@ async function gameRunnerUp(date, archive) {
   const opts2 = seededShuffle([pz.second, pz.third, pz.field[3], pz.field[4]].filter(Boolean), date + "ru2");
   const opts3 = seededShuffle(pz.field.slice(2, 5), date + "ru3");
   function optBtn(o, elim, sub) {
-    const face = faceHTML(o.player, ruFaces[o.player]);
+    const face = faceHTML(o.player, ruFace(o.player));
     if (elim.includes(o.player)) return `<button class="option-btn face-btn eliminated" disabled>${face}<span class="opt-main"><span class="opt-name">${esc(o.player)}</span><span class="opt-sub">Eliminated by hint</span></span></button>`;
     if (o.player === wrongPick) return `<button class="option-btn face-btn wrong" disabled>${face}<span class="opt-main"><span class="opt-name">${esc(o.player)}</span><span class="opt-sub">Not them — that was your pick</span></span></button>`;
     return `<button class="option-btn face-btn" data-p="${esc(o.player)}" ${revivePending ? "disabled" : ""}>${face}<span class="opt-main"><span class="opt-name">${esc(o.player)}</span>${sub ? `<span class="opt-sub">${sub}</span>` : ""}</span></button>`;
@@ -2444,7 +2469,7 @@ async function gameRunnerUp(date, archive) {
     const bp = bpAwardFor("runnerup", date);
     return { gameTitle: "Runner-Up", dateKey: date,
       headline: won2 ? "Found the runner-up" : "Not this time",
-      picSrc: ruFaces[pz.winner.player] || null, picName: pz.winner.player,
+      picSrc: ruFace(pz.winner.player), picName: pz.winner.player,
       chips: [
         { k: "Award", v: `${pz.season} ${pz.award}` },
         { k: "2nd place", v: won2 ? "✓" : "✗" },
@@ -2454,8 +2479,8 @@ async function gameRunnerUp(date, archive) {
       text: shareFullText("Runner-Up", date, `🥈 ${pz.season} ${pz.award} — 2nd: ${won2 ? "✓" : "✗"} · 3rd: ${won3 ? "✓" : "✗"}${hintsLine(hintsUsed)}${revivedLine(revivesUsed)}${bpShareLine("runnerup", date)}`) };
   }
   function showEndPopupRU() {
-    const pic = ruFaces[pz.winner.player]
-      ? `<img class="win-photo" src="${esc(psrc(ruFaces[pz.winner.player]))}" alt="${esc(pz.winner.player)}">`
+    const pic = ruFace(pz.winner.player)
+      ? `<img class="win-photo" src="${esc(psrc(ruFace(pz.winner.player)))}" alt="${esc(pz.winner.player)}">`
       : `<span class="avatar win-avatar">${esc(initials(pz.winner.player))}</span>`;
     const votes = o => `${o.share} share${o.first != null ? ` · ${o.first} first-place votes` : ""}`;
     showEndPopup({
@@ -2510,7 +2535,7 @@ async function gameRunnerUp(date, archive) {
   function render() {
     let body = `
       <div class="panel" style="background:var(--bg2)"><div class="anchor-flex">
-        ${ruFaces[pz.winner.player] ? `<div class="avatar"><img src="${esc(psrc(ruFaces[pz.winner.player]))}" alt=""></div>` : `<div class="avatar">🥇</div>`}<div>
+        ${ruFace(pz.winner.player) ? `<div class="avatar"><img src="${esc(psrc(ruFace(pz.winner.player)))}" alt=""></div>` : `<div class="avatar">🥇</div>`}<div>
           <div style="font-weight:800;font-size:1.25rem">${esc(pz.winner.player)} won the ${esc(pz.season)} ${esc(pz.award)}</div>
           <div class="small">Vote share ${pz.winner.share} · ${pz.winner.first != null ? pz.winner.first + " first-place votes" : ""}</div>
           <div class="small">…but who finished <b>second</b>?</div>
