@@ -74,9 +74,25 @@ button{font-family:var(--font);cursor:pointer}
      nav (flex:1 1 100%, max-width:100%) — the same padded content box
      as the links row above it — so its width IS the container width,
      its internal wrap engages, and the first pill starts exactly at
-     the shared gutter. */
+     the shared gutter.
+     Round 4 (same day): wrapping still left the pills ragged —
+     BP / Hints / Heat Check on row 1 and Account alone on row 2.
+     The owner wants all four options IN LINE. The pill row is now
+     a strict single-row grid of four equal columns
+     (repeat(4, minmax(0,1fr))): the row can never wrap, every pill
+     fills its column (width:100%, min-width:0), and the pills carry
+     compact sizing (0.76rem type, 3px padding/gaps, smaller icons
+     and Account avatar) measured to fit 360–430px viewports with
+     every label intact (BP: N, Hints: N, Heat Check, Account). */
   .site-nav{gap:6px 8px;flex-wrap:wrap;flex:1 1 100%;margin-left:0;justify-content:flex-start}
-  .header-stats{gap:6px;flex-wrap:wrap;margin-left:0;flex:1 1 100%;max-width:100%}
+  .header-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px;margin-left:0;flex:1 1 100%;max-width:100%}
+  .header-stats .streak-pill{width:100%;min-width:0;height:34px;padding:0 3px;gap:3px;font-size:.76rem}
+  .header-stats .pill-label{font-size:.76rem;letter-spacing:-.01em}
+  .header-stats .streak-pill b{font-size:.82rem}
+  .header-stats .pill-icon{font-size:.84rem}
+  .header-stats .heat-wrap,.header-stats .acct-wrap{min-width:0}
+  .header-stats .acct-btn{gap:3px}
+  .header-stats .acct-avatar-sm{width:20px;height:20px;font-size:.8rem}
   .streak-pill{height:34px;padding:0 10px;gap:5px}
   .nav-link{font-size:.88rem}
   /* Header popouts are NOT handled here: at <=600px they become
@@ -88,11 +104,16 @@ button{font-family:var(--font);cursor:pointer}
      specificity, which is why the Account bubble still clipped. */
 }
 @media(max-width:430px){
-  /* Pills compact further on phones; labels stay (incl. Account). */
-  .streak-pill{height:32px;padding:0 8px;gap:4px;font-size:.84rem}
-  .streak-pill .pill-label{font-size:.84rem}
-  .streak-pill b{font-size:.88rem}
-  .streak-pill .pill-icon{font-size:.92rem}
+  /* Pills compact further on phones; labels stay (incl. Account).
+     Round 4: these rules are scoped to the header grid pills
+     (.header-stats .streak-pill, specificity 0-2-0) so they beat
+     the <=600px grid sizing instead of losing to it — the old
+     unscoped .streak-pill rules (0-1-0) would have been overridden
+     by the scoped <=600px block. */
+  .header-stats .streak-pill{height:32px;padding:0 2px;gap:3px;font-size:.74rem}
+  .header-stats .pill-label{font-size:.74rem}
+  .header-stats .streak-pill b{font-size:.8rem}
+  .header-stats .pill-icon{font-size:.8rem}
   .brand-ball{font-size:1.8rem}
   .brand-name{font-size:1.18rem}
   .nav-link{font-size:.85rem;padding:6px 1px}
@@ -100,7 +121,7 @@ button{font-family:var(--font);cursor:pointer}
 }
 @media(max-width:374px){
   .brand-name{font-size:1.12rem}
-  .streak-pill{padding:0 8px}
+  .header-stats .streak-pill{padding:0 2px}
 }
 
 .view{padding-top:18px}
@@ -435,8 +456,23 @@ button.acct-logout{color:var(--dim)}
    against its wrap (left + fixed width + right:0 — right is ignored
    in LTR), so the panel extended rightward from the Account button
    and off the viewport. Desktop (>600px) is untouched: the backdrop
-   can never display there and the dropdowns keep their base rules. */
-.pop-backdrop{position:fixed;inset:0;background:rgba(3,5,9,.62);z-index:60;display:none}
+   can never display there and the dropdowns keep their base rules.
+   Round 4 (same day): the modals rendered DIMMED and the whole
+   header went dark behind them. Cause: stacking contexts, not the
+   modal rules — #popBackdrop is a body-level element, but the
+   popouts live INSIDE .site-header, and the header's
+   position:relative + z-index:30 makes the whole header subtree
+   (popouts included, whatever their local z-index) paint as one
+   unit at root level 30. The backdrop's z-index:60 therefore sat
+   OVER the header and its modal, laying the 62% dim layer on top
+   of both. Fix: the backdrop drops to z-index:25 — above the ad
+   rails (5) and the page content, BELOW the header (30), so it
+   dims only the page below the header while the header and its
+   popout paint fully bright above it. True modals (.modal, z 50)
+   still sit above the header, so their own dim layer is
+   unaffected. Root order: rails 5 < backdrop 25 < header 30 <
+   modal 50. */
+.pop-backdrop{position:fixed;inset:0;background:rgba(3,5,9,.62);z-index:25;display:none}
 .pop-x{display:none}
 @media(max-width:600px){
   .pop-backdrop:not(.hidden){display:block}
