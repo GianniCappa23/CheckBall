@@ -104,11 +104,96 @@ function recordResult(id, key, won, summary) {
   saveState(s);
   renderStreakPill();
 }
-function totalStreak() {
-  const s = loadState();
-  return Object.values(s.games).reduce((a, g) => a + (g.streak || 0), 0);
+/* Heat Check dropdown (header): the old "🔥 Streak: N" pill became a
+   button labelled "🔥 Heat Check - Check Your Streaks" that toggles a
+   bubble with the full per-game streak table. renderStreakPill keeps
+   its name (recordResult and route call it) but now just refreshes the
+   dropdown's contents if it happens to be open, so a just-finished
+   game is reflected the moment the dropdown is reopened — the content
+   is also rebuilt from scratch on every open. */
+let heatOpen = false, acctOpen = false;
+function renderHeatDropdown() {
+  const dd = $("#heatDropdown");
+  if (dd) dd.innerHTML = heatDropdownHTML(todayKey());
 }
-function renderStreakPill() { const el = $("#streakTotal"); if (el) el.textContent = totalStreak(); }
+function renderAcctDropdown() {
+  const dd = $("#acctDropdown");
+  if (dd) dd.innerHTML = accountDropdownHTML();
+}
+function setHeatOpen(open) {
+  const dd = $("#heatDropdown"), btn = $("#heatBtn");
+  if (!dd || !btn) return;
+  if (open) setAcctOpen(false); // one popout at a time
+  heatOpen = !!open;
+  if (heatOpen) renderHeatDropdown();
+  dd.classList.toggle("hidden", !heatOpen);
+  btn.setAttribute("aria-expanded", String(heatOpen));
+}
+function setAcctOpen(open) {
+  const dd = $("#acctDropdown"), btn = $("#acctBtn");
+  if (!dd || !btn) return;
+  if (open) setHeatOpen(false); // one popout at a time
+  acctOpen = !!open;
+  if (acctOpen) renderAcctDropdown();
+  dd.classList.toggle("hidden", !acctOpen);
+  btn.setAttribute("aria-expanded", String(acctOpen));
+}
+function closePopouts() { setHeatOpen(false); setAcctOpen(false); }
+function renderStreakPill() { if (heatOpen) renderHeatDropdown(); if (acctOpen) renderAcctDropdown(); }
+
+/* ---------- account (Phase 1 stub) ----------
+   No auth backend exists yet. isSignedIn() is the single seam: the
+   Firebase phase replaces it (and accountProfile()) with real auth
+   state and the account popout's guest/signed-in render branches —
+   both already built below — light up unchanged. Test seam:
+   window.__cbSignedIn = true forces the signed-in branch, with
+   optional window.__cbProfile = { name, email }. */
+function isSignedIn() { return window.__cbSignedIn === true; }
+function accountProfile() {
+  const p = window.__cbProfile || {};
+  return { name: p.name || "Ball Knower", email: p.email || "player@example.com" };
+}
+function accountDropdownHTML() {
+  const bp = loadBP();
+  const achCount = ACHIEVEMENTS.filter(a => bp.achievements[a.id]).length;
+  const best = Math.max(0, ...GAMES.map(g => effectiveStreak(g.id)));
+  const stats = `<div class="acct-stats">
+      <div class="acct-stat"><b>${countSolves()}</b><span>solves</span></div>
+      <div class="acct-stat"><b>${achCount}/${ACHIEVEMENTS.length}</b><span>achievements</span></div>
+      <div class="acct-stat"><b>${best}</b><span>best streak</span></div>
+      <div class="acct-stat"><b>${bp.totalEarned}</b><span>BP earned</span></div>
+    </div>`;
+  const links = `<nav class="acct-links">
+      <a class="acct-row" href="#/store?section=achievements"><span aria-hidden="true">🏆</span> My Achievements</a>
+      <a class="acct-row" href="#/store"><span aria-hidden="true">🛒</span> Store</a>
+      <a class="acct-row" href="#/premium"><span aria-hidden="true">⭐</span> Premium</a>
+      <a class="acct-row" href="#/archive"><span aria-hidden="true">🗂️</span> Archive</a>
+      <a class="acct-row" href="#/about"><span aria-hidden="true">ℹ️</span> About</a>
+    </nav>`;
+  if (isSignedIn()) {
+    const p = accountProfile();
+    return `<div class="acct-head">
+        ${avatarHTML("acct-avatar-lg")}
+        <div class="acct-id"><div class="acct-name">${esc(p.name)}</div><div class="acct-email">${esc(p.email)}</div>
+        <div class="acct-bp">🪙 ${bp.balance} BP</div></div>
+      </div>
+      ${stats}
+      ${links}
+      <button type="button" class="acct-row acct-logout"><span aria-hidden="true">🚪</span> Log out</button>`;
+  }
+  return `<div class="acct-head">
+      ${avatarHTML("acct-avatar-lg")}
+      <div class="acct-id"><div class="acct-name">Guest Player</div>
+      <div class="acct-bp">🪙 ${bp.balance} BP</div></div>
+    </div>
+    <div class="acct-actions">
+      <button type="button" class="btn acct-signin" disabled>Sign in</button>
+      <button type="button" class="btn ghost acct-create" disabled>Create account</button>
+    </div>
+    <p class="small acct-note">Coming at launch — accounts will save your points, streaks and premium across devices.</p>
+    ${stats}
+    ${links}`;
+}
 function isPremium() {
   const q = (location.hash.split("?")[1] || "") + "&" + (location.search || "");
   return new URLSearchParams(q).get("premium") === "1";
@@ -127,7 +212,7 @@ function defaultBP() {
   return { v: 1, balance: 0, totalEarned: 0, awards: {}, bonus: {}, opens: {},
     achievements: {}, achSeen: {},
     perks: { freezes: 0, reviveCredits: 0, archivePassDate: null },
-    cosmetics: { owned: [], equipped: { theme: null, share: null, flame: null, court: null } } };
+    cosmetics: { owned: [], equipped: { theme: null, share: null, flame: null, court: null, pic: null, frame: null } } };
 }
 function loadBP() {
   let bp = null;
@@ -147,7 +232,7 @@ function loadBP() {
   return bp;
 }
 function saveBP(bp) { localStorage.setItem(BPKEY, JSON.stringify(bp)); mirrorWrite(); }
-function renderBPPill() { const el = $("#bpTotal"); if (el) el.textContent = loadBP().balance; }
+function renderBPPill() { const el = $("#bpTotal"); if (el) el.textContent = loadBP().balance; if (acctOpen) renderAcctDropdown(); }
 
 /* ---------- storage mirrors (cookie + IndexedDB) ---------- */
 function cookieMirror() {
@@ -261,11 +346,18 @@ function awardBP(gameId, date, opts) {
   }
   let revived = false;
   if (!gated && opts.revived && base > 0) { base = Math.floor(base / 2); revived = true; }
+  /* HARD bonus (owner tweak, 30 Dec 2026): Runner-Up is marked HARD,
+     so its base is multiplied by opts.hardMult (1.1) BEFORE the streak
+     and premium multipliers; the final award rounds as usual. The
+     speed gate overrides the bonus entirely (a gated run pays the
+     gate minimum — 0 for Runner-Up — with no hard component). */
+  const hardMult = (!gated && opts.hardMult && base > 0) ? opts.hardMult : null;
+  const effBase = hardMult ? base * hardMult : base;
   const sm = streakMultOf(effectiveStreak(opts.streakId || gameId));
   const prem = isPremium();
   const pm = prem ? 1.5 : 1;
-  const amt = base > 0 ? Math.max(1, Math.round(base * sm * pm)) : 0;
-  const rec = { bp: amt, base, streakMult: Math.round(sm * 100) / 100, premMult: pm, revived, speedGated: gated, cashPremium: prem, at: Date.now() };
+  const amt = base > 0 ? Math.max(1, Math.round(effBase * sm * pm)) : 0;
+  const rec = { bp: amt, base, hardMult, streakMult: Math.round(sm * 100) / 100, premMult: pm, revived, speedGated: gated, cashPremium: prem, at: Date.now() };
   bp.awards[akey] = rec;
   bp.balance += amt; bp.totalEarned += amt;
   saveBP(bp);
@@ -278,7 +370,7 @@ function bpAwardFor(gameId, date) { return loadBP().awards[gameId + ":" + date] 
 function bpLineHTML(gameId, date) {
   const rec = bpAwardFor(gameId, date);
   if (!rec || (rec.bp <= 0 && !rec.speedGated)) return "";
-  let line = `+${rec.bp} BP <span class="bp-detail">(base ${rec.base} × streak ${rec.streakMult.toFixed(1)}${rec.premMult > 1 ? " × premium 1.5" : ""})</span>`;
+  let line = `+${rec.bp} BP <span class="bp-detail">(base ${rec.base}${rec.hardMult ? ` × hard ${rec.hardMult}` : ""} × streak ${rec.streakMult.toFixed(1)}${rec.premMult > 1 ? " × premium 1.5" : ""})</span>`;
   if (rec.revived) line += `<br><span class="bp-detail">Revive used — points halved.</span>`;
   if (rec.speedGated) line += `<br><span class="bp-detail">Solved very fast — minimum points awarded.</span>`;
   return `<p class="sub bp-line">🪙 ${line}</p>`;
@@ -292,6 +384,15 @@ function bpShareLine(gameId, date) {
    Tuesdays only; Shot Chart counts its Easy mode). Flat 50 — no
    multipliers, no revive halving. */
 function dailyFinished(id, date) {
+  if (id === "twin") {
+    /* Twin play state is per mode since the MC/Hard split — a finish
+       in either mode (or a pre-split shared entry) counts. */
+    for (const k of ["twin-mc", "twin-hard", "twin"]) {
+      const p = getPlay(k, date);
+      if (p && p.finished) return true;
+    }
+    return !!gameState("twin").results[date];
+  }
   const p = getPlay(id, date);
   if (p && p.finished) return true;
   return !!gameState(id).results[date];
@@ -380,10 +481,51 @@ const COSMETICS = [
   { id: "theme-neon", cat: "theme", key: "neon", name: "Neon Nights", kind: "App theme", price: 200, desc: "A neon-soaked night palette for the whole site." },
   { id: "theme-hardwood", cat: "theme", key: "hardwood", name: "Hardwood", kind: "App theme", price: 200, desc: "Warm parquet tones — the light theme." },
   { id: "share-gold", cat: "share", key: "gold", name: "Gold Card", kind: "Share-card theme", price: 300, desc: "Your share cards go gold." },
+  { id: "share-neon", cat: "share", key: "neon", name: "Neon Card", kind: "Share-card theme", price: 300, desc: "Your share cards go neon — deep-space dark with a cyan glow." },
   { id: "flame-blue", cat: "flame", key: "blue", name: "Blue Flame", kind: "Flame style", price: 150, desc: "Streak flames burn blue (a CSS tint on the 🔥)." },
   { id: "flame-gold", cat: "flame", key: "gold", name: "Gold Flame", kind: "Flame style", price: 250, desc: "Streak flames burn gold (a CSS tint on the 🔥)." },
   { id: "court-frost", cat: "court", key: "frost", name: "Frost Court", kind: "Shot-chart court tint · Seasonal", price: 200, seasonal: true, desc: "An icy tint over the Shot Chart court. Summer Drop — on sale until 31 January." },
+  /* Profile pictures (cat "pic"): emoji-based avatar art, variant is a
+     CSS tint/composition on the 🏀 — no image files. The default
+     picture (Classic Ball) and the default frame (Bronze Ring) are
+     always owned and aren't listed here; equipped.pic/frame === null
+     means the default. premiumFree items show a 0-BP Claim button
+     while Premium is active and their normal BP price otherwise. */
+  { id: "pic-retro", cat: "pic", key: "retro", name: "Retro Ball", kind: "Profile picture", price: 150, desc: "A vintage tan-leather ball from the peach-basket era (a CSS tint on the 🏀)." },
+  { id: "pic-neon", cat: "pic", key: "neon", name: "Neon Ball", kind: "Profile picture", price: 200, desc: "A glowing neon ball for night games (a CSS tint on the 🏀)." },
+  { id: "pic-crown", cat: "pic", key: "crown", name: "Crown Ball", kind: "Profile picture", price: 300, premiumFree: true, desc: "The ball, crowned. FREE for Premium members." },
+  /* Profile frames (cat "frame"): CSS rings around the avatar. */
+  { id: "frame-silver", cat: "frame", key: "silver", name: "Silver Ring", kind: "Profile frame", price: 150, desc: "A clean silver ring around your avatar." },
+  { id: "frame-gold", cat: "frame", key: "gold", name: "Gold Ring", kind: "Profile frame", price: 250, premiumFree: true, desc: "A championship gold ring around your avatar. FREE for Premium members." },
+  { id: "frame-neon", cat: "frame", key: "neon", name: "Neon Glow", kind: "Profile frame", price: 300, desc: "A pulsing neon glow around your avatar." },
+  /* Limited rotation: exactly one of these is featured (and buyable)
+     each ISO week; the rest are unbuyable and unlisted until their
+     week comes around. They live in COSMETICS so the standard
+     buy/equip handlers work on them. */
+  { id: "pic-frost", cat: "pic", key: "frost", name: "Frost Ball", kind: "Profile picture · Limited", price: 250, limited: true, desc: "An ice-cold ball (a CSS tint on the 🏀). Limited — this week only." },
+  { id: "frame-flame", cat: "frame", key: "flame", name: "Flame Ring", kind: "Profile frame · Limited", price: 250, limited: true, desc: "A burning orange ring around your avatar. Limited — this week only." },
+  { id: "pic-eclipse", cat: "pic", key: "eclipse", name: "Eclipse Ball", kind: "Profile picture · Limited", price: 250, limited: true, desc: "A blackout ball (a CSS tint on the 🏀). Limited — this week only." },
 ];
+const LIMITED_POOL = COSMETICS.filter(c => c.limited);
+/* ISO week number (Mon-start, first-Thursday rule) for the rotation. */
+function isoWeekNumber(d) {
+  const t = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+  const day = (t.getUTCDay() + 6) % 7; // Mon = 0
+  t.setUTCDate(t.getUTCDate() - day + 3); // Thursday of this week
+  const firstThu = new Date(Date.UTC(t.getUTCFullYear(), 0, 4));
+  const fday = (firstThu.getUTCDay() + 6) % 7;
+  firstThu.setUTCDate(firstThu.getUTCDate() - fday + 3);
+  return 1 + Math.round((t - firstThu) / (7 * 86400000));
+}
+/* Test seam: window.__cbLimitedDate = "YYYY-MM-DD" pins the rotation
+   date, mirroring the window.__cbSignedIn account seam. */
+function limitedNow() { return window.__cbLimitedDate ? new Date(window.__cbLimitedDate + "T12:00:00") : new Date(); }
+function limitedItem() { return LIMITED_POOL[isoWeekNumber(limitedNow()) % LIMITED_POOL.length]; }
+function cosmeticAvailable(item) {
+  if (!seasonalAvailable(item)) return false;
+  if (item.limited && limitedItem().id !== item.id) return false;
+  return true;
+}
 function seasonalAvailable(item) {
   if (!item.seasonal) return true;
   const m = new Date().getMonth(); // Dec (11) / Jan (0) window for the Summer Drop
@@ -399,6 +541,32 @@ function applyCosmetics() {
     document.body.classList.toggle("flame-gold", eq.flame === "gold");
     document.body.classList.toggle("frost-court-on", eq.court === "frost");
   }
+  renderAccountAvatar();
+}
+
+/* ---------- avatars (profile picture + frame) ----------
+   Everything is emoji + CSS — no image files, so avatars ship through
+   the text-only pipeline. avatarHTML(cls, picKey, frameKey): pass a
+   key to preview that variant, or omit for the player's equipped
+   choice. No picture equipped = the default Classic Ball, which turns
+   into the Gold Ball variant automatically while Premium is active.
+   No frame equipped = the free default Bronze Ring. Guest and
+   signed-in identities share the same equipped picture + frame. */
+function avatarHTML(cls, picKey, frameKey) {
+  const eq = loadBP().cosmetics.equipped;
+  const pic = picKey === undefined ? eq.pic : picKey;
+  const frame = frameKey === undefined ? eq.frame : frameKey;
+  let variant, inner = "🏀";
+  if (pic) { variant = "av-pic-" + pic; if (pic === "crown") inner = `🏀<span class="av-crown" aria-hidden="true">👑</span>`; }
+  else if (isPremium()) variant = "av-default-gold";
+  else variant = "av-default";
+  const frameCls = frame ? "av-frame-" + frame : "av-frame-bronze";
+  return `<span class="avatar ${variant} ${frameCls} ${cls || ""}"><span class="av-ball">${inner}</span></span>`;
+}
+function renderAccountAvatar() {
+  const mini = $("#acctAvatarMini");
+  if (mini) mini.innerHTML = avatarHTML("acct-avatar-sm");
+  if (acctOpen) renderAcctDropdown();
 }
 
 /* ---------- per-puzzle play state (one attempt per puzzle, resumable) ----------
@@ -598,6 +766,51 @@ document.addEventListener("keydown", e => {
 /* ---------- modal / share ---------- */
 function showModal(html) { const m = $("#modal"); m.innerHTML = `<div class="modal-card">${html}</div>`; m.classList.remove("hidden"); }
 function hideModal() { $("#modal").classList.add("hidden"); }
+
+/* ---------- universal end-screen popup ----------
+   Every game EXCEPT Trade Tree gets an end popup at the MOMENT it
+   finishes — on a win AND on a loss — generalising the old Easy win
+   popup. It is fired ONLY from a game's finish action: never when a
+   finished game is reopened (load paths never call it), and never
+   while a revive prompt is pending (revive give-up paths call it
+   only after the revive resolves into a finish, so nothing
+   answer-like renders early). Picture on top, answers/stats below,
+   Share wired to the same share flow as the in-page result screen.
+   Closing it reveals the normal in-page finished state, unchanged. */
+function showEndPopup(o) {
+  showModal(`<div class="win-pop end-pop">
+    ${o.picHTML}
+    <h3 class="win-name">${o.titleHTML}</h3>
+    ${o.bodyHTML}
+    <div class="row-flex center" style="justify-content:center">
+      <button class="btn" id="${o.shareId}">Share result</button>
+      <button class="btn ghost" id="${o.closeId}">Close</button>
+    </div></div>`);
+  const sh = $("#" + o.shareId);
+  if (sh) sh.addEventListener("click", () => showShareCard(o.shareData));
+  const cl = $("#" + o.closeId);
+  if (cl) cl.addEventListener("click", hideModal);
+}
+/* Portrait lookup by player name across the shared banks (the Name
+   That Game end popup's picture chain): twin-pool CDN headshot first,
+   then the Shot Chart bank's era portrait; null when neither bank has
+   the player (the caller falls back to the chart snapshot). Matching
+   is on diacritic-folded names so "Jokić" finds "Jokic"-style rows. */
+function normName(s) {
+  return String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z ]/g, "").replace(/\s+/g, " ").trim();
+}
+async function portraitForName(name) {
+  if (!name) return null;
+  const want = normName(name);
+  const pool = (await loadData("twin_players")).players || [];
+  for (const p of pool) {
+    const nm = Array.isArray(p) ? p[0] : p.name, pt = Array.isArray(p) ? p[6] : p.portrait;
+    if (pt && normName(nm) === want) return pt;
+  }
+  const shots = (await loadData("shots")).puzzles || [];
+  for (const p of shots) if (p.portrait && normName(p.player) === want) return p.portrait;
+  return null;
+}
 document.addEventListener("click", e => { if (e.target.id === "modal") hideModal(); });
 async function copyText(t) {
   try { await navigator.clipboard.writeText(t); return true; }
@@ -614,12 +827,177 @@ function faceHTML(name, portrait) {
   if (portrait) return `<span class="opt-face"><img src="${esc(psrc(portrait))}" alt=""></span>`;
   return `<span class="opt-face fallback">${esc(initials(name))}</span>`;
 }
-function shareBlock(gameTitle, key, lines) {
-  const text = `🏀 CheckBall — ${gameTitle}\n${fmtDate(key)}\n${lines}\ncheckballgame.com`;
-  const gold = loadBP().cosmetics.equipped.share === "gold";
-  return `<div class="share-box${gold ? " gold" : ""}">${esc(text)}</div>
-    <div class="row-flex"><button class="btn" id="copyShare">Copy result</button>
-    <button class="btn ghost" onclick="hideModal()">Close</button></div>`;
+/* ---------- share card (redesign, 30 Dec 2026) ----------
+   The plain monospace text block is replaced by a designed share
+   card: CheckBall branding + checkballgame.com, the game's picture
+   (existing portrait resolvers, initials avatar last), a punchy
+   headline, and 3–4 stat chips from the stored result. "Share image"
+   renders the card to a 1200×630 PNG on a canvas and shares it via
+   navigator.share({files}) when available, else downloads it;
+   "Copy text result" keeps the original plain-text format.
+   TIERED DESIGNS — precedence (highest first):
+     1. an equipped share-card cosmetic (Gold Card / Neon Card)
+     2. premium active (?premium=1) → the gold PREMIUM design
+     3. the standard dark-arena design
+   The equipped APP theme never affects the card — brand consistency;
+   only share-card cosmetics and premium status do. */
+function shareFullText(gameTitle, key, lines) {
+  return `🏀 CheckBall — ${gameTitle}\n${fmtDate(key)}\n${lines}\ncheckballgame.com`;
+}
+function shareVariant() {
+  const eq = loadBP().cosmetics.equipped.share;
+  if (eq === "gold") return "theme-gold";
+  if (eq === "neon") return "theme-neon";
+  if (isPremium()) return "premium";
+  return "standard";
+}
+function sharePicHTML(o) {
+  if (o.picSrc) return `<img class="sc-photo" src="${esc(psrc(o.picSrc))}" alt="">`;
+  if (o.picChartHTML) return `<div class="sc-chart">${o.picChartHTML}</div>`;
+  if (o.picEmoji) return `<div class="sc-emoji" aria-hidden="true">${o.picEmoji}</div>`;
+  return `<span class="avatar sc-avatar">${esc(initials(o.picName || "?"))}</span>`;
+}
+function showShareCard(o) {
+  if (!o) return;
+  const variant = shareVariant();
+  const chips = (o.chips || []).map(c => {
+    const v = String(c.v).includes("🔥") ? String(c.v).replace("🔥", `<span class="flame-ico" aria-hidden="true">🔥</span>`) : esc(c.v);
+    return `<span class="sc-chip"><span class="sc-chip-k">${esc(c.k)}</span> <b>${v}</b></span>`;
+  }).join("");
+  showModal(`<div class="share-card sc-${variant}">
+      <div class="sc-brand"><span class="sc-logo" aria-hidden="true">🏀</span><span class="sc-word">CHECKBALL</span>${variant === "premium" ? `<span class="sc-premium-badge">PREMIUM</span>` : ""}<span class="sc-url">checkballgame.com</span></div>
+      <div class="sc-pic">${sharePicHTML(o)}</div>
+      <div class="sc-headline">${esc(o.headline)}</div>
+      <div class="sc-sub">${esc(o.gameTitle)} · ${fmtDate(o.dateKey)}</div>
+      <div class="sc-chips">${chips}</div>
+    </div>
+    <div class="share-text-preview">${esc(o.text)}</div>
+    <p class="small" id="shareMsg" role="status"></p>
+    <div class="row-flex">
+      <button class="btn" id="shareImgBtn">🖼 Share image</button>
+      <button class="btn ghost" id="shareCopyBtn">📋 Copy text result</button>
+      <button class="btn ghost" id="shareCloseBtn">Close</button>
+    </div>`);
+  const msg = t => { const m = $("#shareMsg"); if (m) m.textContent = t; };
+  $("#shareCopyBtn").addEventListener("click", async () => { await copyText(o.text); msg("Copied! — It is now ready to paste."); });
+  $("#shareCloseBtn").addEventListener("click", hideModal);
+  $("#shareImgBtn").addEventListener("click", () => exportShareImage(o));
+}
+function loadShareImage(src) {
+  return new Promise(res => {
+    if (!src) return res(null);
+    const url = psrc(src);
+    const img = new Image();
+    if (!/^data:/.test(url)) img.crossOrigin = "anonymous";
+    const to = setTimeout(() => res(null), 4000);
+    img.onload = () => { clearTimeout(to); res(img); };
+    img.onerror = () => { clearTimeout(to); res(null); };
+    img.src = url;
+  });
+}
+function shareImageAction(blob, o) {
+  const msg = t => { const m = $("#shareMsg"); if (m) m.textContent = t; };
+  let file = null;
+  try { file = new File([blob], "checkball-result.png", { type: "image/png" }); } catch (e) { file = null; }
+  if (file && navigator.canShare && navigator.share && navigator.canShare({ files: [file] })) {
+    navigator.share({ files: [file], title: "CheckBall", text: o.text })
+      .catch(err => { if (err && err.name === "AbortError") return; msg("Share didn't open — the text result is ready to copy instead."); });
+    return;
+  }
+  if (typeof URL !== "undefined" && URL.createObjectURL) {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "checkball-result.png";
+    document.body.appendChild(a); a.click(); a.remove();
+    msg("Image downloaded — post it anywhere. 🏀");
+  } else {
+    msg("Image export isn't supported here — copy the text result instead.");
+  }
+}
+async function exportShareImage(o) {
+  const msg = t => { const m = $("#shareMsg"); if (m) m.textContent = t; };
+  const variant = shareVariant();
+  const PALS = {
+    standard: { bg: "#0b0e13", panel: "#131a26", border: "#ff6b35", accent: "#ff6b35", text: "#f2f5f9", dim: "#93a1b5", chip: "#1b2434" },
+    premium: { bg: "#12100a", panel: "#1d1807", border: "#f5c044", accent: "#f5c044", text: "#fdf6dd", dim: "#cbbd8a", chip: "#2a2210" },
+    "theme-gold": { bg: "#12100a", panel: "#1d1807", border: "#f5c044", accent: "#f5c044", text: "#fdf6dd", dim: "#cbbd8a", chip: "#2a2210" },
+    "theme-neon": { bg: "#070714", panel: "#101024", border: "#37f4e4", accent: "#37f4e4", text: "#eafffb", dim: "#8fd8d2", chip: "#122b33" },
+  };
+  const pal = PALS[variant] || PALS.standard;
+  let cv, ctx;
+  try {
+    cv = document.createElement("canvas");
+    cv.width = 1200; cv.height = 630;
+    ctx = cv.getContext && cv.getContext("2d");
+  } catch (e) { ctx = null; }
+  if (!ctx || !cv.toBlob) { msg("Image export isn't supported here — copy the text result instead."); return; }
+  try { await drawShareCanvas(cv, ctx, pal, variant, o); }
+  catch (e) { msg("Image export isn't supported here — copy the text result instead."); }
+}
+async function drawShareCanvas(cv, ctx, pal, variant, o) {
+  const msg = t => { const m = $("#shareMsg"); if (m) m.textContent = t; };
+  const img = await loadShareImage(o.picSrc);
+  ctx.fillStyle = pal.bg; ctx.fillRect(0, 0, 1200, 630);
+  ctx.fillStyle = pal.panel; ctx.fillRect(24, 24, 1152, 582);
+  ctx.strokeStyle = pal.border; ctx.lineWidth = variant === "standard" ? 4 : 8; ctx.strokeRect(24, 24, 1152, 582);
+  ctx.fillStyle = pal.text; ctx.textBaseline = "alphabetic";
+  ctx.font = "64px serif"; ctx.fillText("🏀", 64, 118);
+  ctx.font = "800 44px system-ui, sans-serif"; ctx.fillStyle = pal.accent;
+  ctx.fillText("CHECKBALL", 150, 112);
+  ctx.font = "600 26px system-ui, sans-serif"; ctx.fillStyle = pal.dim;
+  ctx.fillText("checkballgame.com", 150, 150);
+  if (variant === "premium") {
+    ctx.font = "800 24px system-ui, sans-serif"; ctx.fillStyle = pal.accent;
+    ctx.fillText("PREMIUM", 980, 112);
+  }
+  /* Picture: portrait right side (rounded clip), emoji, or initials. */
+  if (img) {
+    ctx.save();
+    ctx.beginPath();
+    if (ctx.arc) { ctx.arc(1010, 330, 150, 0, Math.PI * 2); ctx.clip(); }
+    ctx.drawImage(img, 860, 180, 300, 300);
+    ctx.restore();
+    ctx.strokeStyle = pal.border; ctx.lineWidth = 5;
+    ctx.beginPath(); if (ctx.arc) { ctx.arc(1010, 330, 150, 0, Math.PI * 2); ctx.stroke(); }
+  } else if (o.picEmoji) {
+    ctx.font = "190px serif"; ctx.fillStyle = pal.text;
+    ctx.fillText(o.picEmoji, 905, 420);
+  } else if (o.picName) {
+    ctx.fillStyle = pal.chip;
+    ctx.beginPath(); if (ctx.arc) { ctx.arc(1010, 330, 130, 0, Math.PI * 2); ctx.fill(); }
+    ctx.font = "800 92px system-ui, sans-serif"; ctx.fillStyle = pal.accent;
+    const ini = initials(o.picName);
+    const w = ctx.measureText(ini).width;
+    ctx.fillText(ini, 1010 - w / 2, 362);
+  }
+  /* Headline, shrunk to fit the text column. */
+  const maxW = img || o.picEmoji || o.picName ? 740 : 1060;
+  let size = 64;
+  ctx.fillStyle = pal.text;
+  while (size > 34) {
+    ctx.font = `800 ${size}px system-ui, sans-serif`;
+    if (ctx.measureText(o.headline).width <= maxW) break;
+    size -= 6;
+  }
+  ctx.fillText(o.headline, 64, 300);
+  ctx.font = "600 30px system-ui, sans-serif"; ctx.fillStyle = pal.dim;
+  ctx.fillText(`${o.gameTitle} · ${fmtDate(o.dateKey)}`, 64, 352);
+  /* Chips as pills along the bottom. */
+  let cx = 64;
+  ctx.font = "600 26px system-ui, sans-serif";
+  for (const c of (o.chips || []).slice(0, 4)) {
+    const label = `${c.k} ${c.v}`.replace("🔥", "🔥");
+    const w = ctx.measureText(label).width + 36;
+    if (cx + w > 1136) break;
+    ctx.fillStyle = pal.chip; ctx.fillRect(cx, 500, w, 52);
+    ctx.strokeStyle = pal.border; ctx.lineWidth = 2; ctx.strokeRect(cx, 500, w, 52);
+    ctx.fillStyle = pal.text; ctx.fillText(label, cx + 18, 536);
+    cx += w + 16;
+  }
+  cv.toBlob(blob => {
+    if (blob) shareImageAction(blob, o);
+    else msg("Image export isn't supported here — copy the text result instead.");
+  }, "image/png");
 }
 
 /* ---------- router ---------- */
@@ -633,6 +1011,7 @@ function parseRoute() {
 window.addEventListener("hashchange", route);
 async function route() {
   hideModal();
+  closePopouts();
   const { parts, params } = parseRoute();
   renderStreakPill();
   renderHintPill();
@@ -642,7 +1021,7 @@ async function route() {
     if (parts.length === 0) return renderHome();
     if (parts[0] === "game") return renderGame(parts[1], params);
     if (parts[0] === "archive") return renderArchive(parts[1]);
-    if (parts[0] === "store") return renderStore();
+    if (parts[0] === "store") return renderStore(params);
     if (parts[0] === "premium") return renderPremium();
     if (parts[0] === "about") return renderAbout();
     return renderHome();
@@ -659,13 +1038,14 @@ const GAMES = [
   { id: "tree", icon: "🌳", name: "Trade Tree", desc: "Trace what a trade eventually became, link by link. The Tuesday deep-cut.", tag: "Tuesdays", weekly: true },
 ];
 
-/* Heat Check: one row per game — live streak, the points multiplier
-   that streak currently earns, and whether today's (or Tuesday's)
-   puzzle is done. Trade Tree's "today" is its Tuesday: before Tuesday
-   it points at the upcoming unlock, after Tuesday it reports on the
-   most recent one. */
-function heatCheckHTML(key) {
-  const rows = GAMES.map(g => {
+/* Heat Check rows: one row per game — live streak, the points
+   multiplier that streak currently earns, and whether today's (or
+   Tuesday's) puzzle is done. Trade Tree's "today" is its Tuesday:
+   before Tuesday it points at the upcoming unlock, after Tuesday it
+   reports on the most recent one. These rows render inside the header
+   dropdown (heatDropdownHTML), not on the home page. */
+function heatRowsHTML(key) {
+  return GAMES.map(g => {
     const streak = effectiveStreak(g.id);
     const mult = streakMultOf(streak).toFixed(1);
     let status;
@@ -677,7 +1057,12 @@ function heatCheckHTML(key) {
       else if (sinceTue === 0) status = "Not yet";
       else status = "Next: " + fmtDate(nextTuesdayKey(key));
     } else {
-      const play = getPlay(g.id, key);
+      let play = getPlay(g.id, key);
+      if (g.id === "twin") {
+        /* Per-mode play keys since the MC/Hard split. */
+        const plays = [play, getPlay("twin-mc", key), getPlay("twin-hard", key)];
+        play = plays.find(p => p && p.finished) || plays.find(p => p) || null;
+      }
       const res = gameState(g.id).results[key];
       if ((play && play.finished) || res) status = "Played ✓";
       else if (play) status = "In progress";
@@ -689,9 +1074,11 @@ function heatCheckHTML(key) {
       <span class="heat-mult">${mult}× points</span>
       <span class="heat-status">${status}</span></a>`;
   }).join("");
-  return `<div class="panel heat-panel"><h3 class="heat-title"><span class="flame-ico" aria-hidden="true">🔥</span> Heat Check</h3>
+}
+function heatDropdownHTML(key) {
+  return `<h3 class="heat-title"><span class="flame-ico" aria-hidden="true">🔥</span> Heat Check</h3>
     <p class="small" style="margin:0 0 8px">Your streak in each game multiplies the Ball Points it pays — +0.1× per day, up to 2.0×. Spend BP in the <a href="#/store" style="text-decoration:underline">Store</a>.</p>
-    ${rows}</div>`;
+    ${heatRowsHTML(key)}`;
 }
 
 async function renderHome() {
@@ -699,13 +1086,18 @@ async function renderHome() {
   checkAchievements();
   const cards = GAMES.map(g => {
     const st = gameState(g.id);
-    const play = getPlay(g.id, key);
+    let play = getPlay(g.id, key);
+    if (g.id === "twin" && !play) play = getPlay("twin-mc", key) || getPlay("twin-hard", key);
     const played = st.results[key] || (play && play.finished ? { won: !!play.won } : null);
     const tags = [`<span class="tag ${g.weekly ? "weekly" : "hot"}">${g.weekly ? "Tuesday feature" : "Daily"}</span>`];
     if (played) tags.push(`<span class="tag done">${played.won ? "Solved today ✓" : "Played today"}</span>`);
     else if (play) tags.push(`<span class="tag">In progress</span>`);
     if (st.streak > 0) tags.push(`<span class="tag"><span class="flame-ico" aria-hidden="true">🔥</span> ${st.streak}</span>`);
-    return `<button class="game-card" onclick="location.hash='#/game/${g.id}'">
+    /* Owner tweak (30 Dec 2026): Runner-Up — the hardest daily — gets a
+       HARD badge in the card's top-right corner, styled as a red
+       difficulty pill, distinct from the DAILY tag in the meta row. */
+    const hardBadge = g.id === "runnerup" ? `<span class="badge-hard">HARD</span>` : "";
+    return `<button class="game-card" onclick="location.hash='#/game/${g.id}'">${hardBadge}
       <span class="gc-icon">${g.icon}</span><h3>${g.name}</h3><p>${g.desc}</p>
       <span class="gc-meta">${tags.join("")}</span></button>`;
   }).join("");
@@ -714,7 +1106,6 @@ async function renderHome() {
     <h1 class="hero-title">Five games. Real numbers. No hiding.</h1>
     <p class="hero-sub">Every puzzle on CheckBall is built from genuine NBA data — real shot coordinates, real play-by-play, real award votes. The only thing missing is the answer. That's your job.</p>
     ${toastHTML()}
-    ${heatCheckHTML(key)}
     <div class="game-grid">${cards}</div>
     <p class="small mt">New puzzles drop daily at midnight, your time. Past puzzles live in the <a href="#/archive" style="text-decoration:underline">Archive</a>.</p>`;
 }
@@ -875,30 +1266,41 @@ async function gameShotChart(date, archive) {
     if (legacySummary) return legacySummary;
     return `${won ? `🎯 Got it in ${guesses.length}/${maxGuesses()} — hint level ${unlocked()}` : `🚫 No good today — hint level ${unlocked()} reached`} — ${"🟧".repeat(Math.max(0, maxGuesses() - guesses.length))}${"⬛".repeat(guesses.length)}${hintsLine(hintsUsed)}${revivedLine(revivesUsed)}${bpShareLine("shotchart", date)}`;
   }
-  /* Winning popup (Easy only): fires on the solve action only — never
-     when reopening an already-finished puzzle. Big colour portrait for
-     the puzzle (initials avatar if it has none — never a wrong image),
-     name, season, team, the season stat line, and the result line. */
-  function showWinPopup() {
+  function shareData() {
+    const bp = bpAwardFor("shotchart", date);
+    return { gameTitle: "Shot Chart", dateKey: date,
+      headline: won ? `Got it in ${guesses.length} guess${guesses.length === 1 ? "" : "es"}` : "No good today",
+      picSrc: pz.portrait || null, picName: pz.player,
+      chips: [
+        { k: "Guesses", v: `${guesses.length}/${maxGuesses()}` },
+        { k: "Hint level", v: String(unlocked()) },
+        { k: "Streak", v: `🔥 ${effectiveStreak("shotchart")} · ${streakMultOf(effectiveStreak("shotchart")).toFixed(1)}×` },
+        ...(bp && bp.bp > 0 ? [{ k: "BP earned", v: `+${bp.bp}` }] : []),
+      ],
+      text: shareFullText("Shot Chart", date, shareText()) };
+  }
+  /* End popup (Easy): fires from finish() only — the solve action or
+     the final miss (including a revive give-up) — never when
+     reopening an already-finished puzzle. Win AND loss versions: big
+     colour portrait (initials avatar if it has none — never a wrong
+     image), name, season, team, the season stat line, the result line
+     (on a loss the answer is the reveal), and the BP line. Button IDs
+     keep the original win-popup names (scWinShare/scWinClose). */
+  function showEndPopupEasy() {
     const st = pz.stats || {};
     const statLine = st.PTS ? `${st.PTS} PTS · ${st.TRB} REB · ${st.AST} AST · ${st.STL} STL · ${st.BLK} BLK · ${st["FG%"]} FG% · ${st["3P%"]} 3P% · ${st.MP} MPG` : "—";
     const big = pz.portrait
       ? `<img class="win-photo" src="${esc(psrc(pz.portrait))}" alt="${esc(pz.player)}">`
       : `<span class="avatar win-avatar">${esc(initials(pz.player))}</span>`;
-    showModal(`<div class="win-pop">
-      ${big}
-      <h3 class="win-name">${esc(pz.player)}</h3>
-      <p class="win-meta">${esc(pz.season)} · ${esc(pz.team)}</p>
+    showEndPopup({
+      shareId: "scWinShare", closeId: "scWinClose", shareData: shareData(),
+      picHTML: big,
+      titleHTML: esc(pz.player),
+      bodyHTML: `<p class="win-meta">${esc(pz.season)} · ${esc(pz.team)}</p>
       <p class="win-stats">${esc(statLine)}</p>
-      <p class="win-line">🎯 Got it in ${guesses.length}/${maxGuesses()} — hint level ${unlocked()}</p>
-      <div class="row-flex center" style="justify-content:center">
-        <button class="btn" id="scWinShare">Share result</button>
-        <button class="btn ghost" id="scWinClose">Close</button>
-      </div></div>`);
-    const sh = $("#scWinShare");
-    if (sh) sh.addEventListener("click", () => showModal(`<h3 style="margin-top:0">Share</h3>` + shareBlock("Shot Chart", date, shareText())));
-    const cl = $("#scWinClose");
-    if (cl) cl.addEventListener("click", hideModal);
+      <p class="win-line">${won ? `🎯 Got it in ${guesses.length}/${maxGuesses()} — hint level ${unlocked()}` : `🚫 No good today — hint level ${unlocked()} reached`}</p>
+      ${bpLineHTML("shotchart", date)}`,
+    });
   }
   function render(msg, msgCls) {
     /* Easy layout (owner, 30 Dec 2026): chart, guess dots, guess form
@@ -935,7 +1337,7 @@ async function gameShotChart(date, archive) {
       render("Hint spent — a new layer is unlocked below.", "good");
     });
     const sh = $("#scShare");
-    if (sh) sh.addEventListener("click", () => showModal(`<h3 style="margin-top:0">Share</h3>` + shareBlock("Shot Chart", date, shareText())));
+    if (sh) sh.addEventListener("click", () => showShareCard(shareData()));
     const inp = $("#scGuess");
     if (inp) inp.addEventListener("click", () => openPicker({
       title: "Pick a player", placeholder: "Search players…", items: nameItems,
@@ -950,7 +1352,7 @@ async function gameShotChart(date, archive) {
        beyond 6 guesses pays the 5 floor before the revive halving). */
     awardBP("shotchart", date, { base: didWin ? [30, 25, 20, 15, 10, 5][Math.min(guesses.length, 6) - 1] : 0, gateMin: 5, floorSecs: 8, revived: revivesUsed > 0 });
     render();
-    if (didWin) showWinPopup();
+    showEndPopupEasy();
   }
   function submitGuess() {
     const v = ($("#scGuess").value || "").trim();
@@ -1172,6 +1574,41 @@ function renderShotChartHard(date, archive, data, easyPz, uniqueNames) {
   function shareText() {
     return `${won ? "🎯" : "🚫"} Shot Chart Hard: ${totalScore()}/100 · Lives left: ${lives}${refills ? ` · Refills: ${refills}` : ""}${hintsLine(hintsUsed)}${bpShareLine("shotchart-hard", date)}`;
   }
+  function shareData() {
+    const bp = bpAwardFor("shotchart-hard", date);
+    return { gameTitle: "Shot Chart — Hard", dateKey: date,
+      headline: `${totalScore()}/100`,
+      picSrc: pz.portrait || null, picName: pz.player,
+      chips: [
+        { k: "Score", v: `${totalScore()}/100` },
+        { k: "Lives left", v: String(lives) },
+        { k: "Boxes locked", v: `${SC_BOX_ORDER.filter(b => locked[b]).length}/6` },
+        ...(bp && bp.bp > 0 ? [{ k: "BP earned", v: `+${bp.bp}` }] : []),
+      ],
+      text: shareFullText("Shot Chart — Hard", date, shareText()) };
+  }
+  /* End popup (Hard): fired from the three finish actions only —
+     the solving guess, running out of lives with no revives left,
+     and the revive give-up. Per-box breakdown shows locked points
+     AND the correct answer for every box (on a loss, boxes never
+     locked are revealed here — the game is over). */
+  function showEndPopupHard() {
+    const answers = { name: pz.player, conf: `${trueConf}ern Conference`, team: teamLabel(pz.team), stat: `${trueLine.PTS} PTS · ${trueLine.TRB} REB · ${trueLine.AST} AST`, era: trueEra, year: `${startYear} (${pz.season})` };
+    const rows = breakdown().map(b => `<div class="hint-row"><span class="hint-k">${esc(b.label)}</span><span>${b.lockGuess ? `Locked on guess ${b.lockGuess} — <b>${b.pts} pts</b>` : `Not locked — <b>0 pts</b>`} · Answer: <b>${esc(answers[b.box])}</b></span></div>`).join("");
+    const big = pz.portrait
+      ? `<img class="win-photo" src="${esc(psrc(pz.portrait))}" alt="${esc(pz.player)}">`
+      : `<span class="avatar win-avatar">${esc(initials(pz.player))}</span>`;
+    showEndPopup({
+      shareId: "scHardEndShare", closeId: "scHardEndClose", shareData: shareData(),
+      picHTML: big,
+      titleHTML: esc(pz.player),
+      bodyHTML: `<p class="win-meta">${esc(pz.season)} · ${esc(pz.team)}</p>
+      <p class="win-line">${won ? "🎯 Solved!" : "🚫 Out of lives"} — ${totalScore()} / 100</p>
+      <div class="hint-stack end-rows">${rows}${refills ? `<div class="hint-row"><span class="hint-k">Revives</span><span>−${reviveDeduction()} pts (${reviveSplitText()})</span></div>` : ""}</div>
+      <p class="win-stats">Lives left: ${lives}${hintsUsed ? ` · 💡 Hints used: ${hintsUsed}` : ""}</p>
+      ${bpLineHTML("shotchart-hard", date)}`,
+    });
+  }
   function refillHTML() {
     /* The Hard revive IS the site-wide revive prompt: refill to 4 ❤️,
        max 2, each costing 10 points. Nothing is revealed while it shows. */
@@ -1199,7 +1636,7 @@ function renderShotChartHard(date, archive, data, easyPz, uniqueNames) {
     `);
     wireScModeTabs(date, archive);
     const sh = $("#scHardShare");
-    if (sh) sh.addEventListener("click", () => showModal(`<h3 style="margin-top:0">Share</h3>` + shareBlock("Shot Chart — Hard", date, shareText())));
+    if (sh) sh.addEventListener("click", () => showShareCard(shareData()));
     if (finished) return;
     const nameInp = $("#scHardName");
     if (nameInp) nameInp.addEventListener("click", () => openPicker({
@@ -1231,7 +1668,7 @@ function renderShotChartHard(date, archive, data, easyPz, uniqueNames) {
     if (!finished && lives <= 0 && refills < 2) wireRevivePrompt("scHard", "shotchart-hard", date,
       () => adPhase, v => { adPhase = v; }, () => render(),
       kind => { if (refills >= 2) return; if (kind === "premium") refillsPrem++; else if (kind === "credit") refillsCredit++; else refillsAd++; refills = refillsAd + refillsPrem + refillsCredit; lives = 4; save(); render(`Revived — refilled to 4 ❤️ (−${kind === "premium" ? 5 : 10} pts). Keep going.`, "good"); },
-      () => { finished = true; won = false; save(); doAward(); render(); });
+      () => { finished = true; won = false; save(); doAward(); render(); showEndPopupHard(); });
     const gb = $("#scHardGuess");
     if (gb) gb.addEventListener("click", submitGuess);
   }
@@ -1256,6 +1693,7 @@ function renderShotChartHard(date, archive, data, easyPz, uniqueNames) {
       finished = true; won = true; save();
       doAward();
       render();
+      showEndPopupHard();
       return;
     }
     lives--;
@@ -1264,6 +1702,7 @@ function renderShotChartHard(date, archive, data, easyPz, uniqueNames) {
       finished = true; won = false; save();
       doAward();
       render();
+      showEndPopupHard();
       return;
     }
     save();
@@ -1294,29 +1733,75 @@ async function gameTwin(date, archive) {
     portrait: p[6] || undefined } : p);
   const rotation = dayNumber(date) % 2 === 0 ? "era" : "current";
   const bank = twins[rotation] && twins[rotation].length ? twins[rotation] : twins.era;
-  const pz = puzzleForDate(bank, date);
-  const anchor = players[pz.anchor];
-  const twin = players[pz.twin];
-  let mode = "mc", done = false, outcomeText = "", hintsUsed = 0, won = false;
-  let pickedCand = null, pickedIdx = null, elim = [], hardHints = 0;
-  /* Revive (MC mode only — see BUILD_LOG): one revive = one extra pick. */
-  let revivesUsed = 0, revivePending = false, wrongPick = null, adPhase = null;
-  const play = getPlay("twin", date);
-  if (play) {
-    mode = play.mode || "mc"; done = !!play.finished; won = !!play.won;
-    outcomeText = play.outcomeText || ""; hintsUsed = play.hintsUsed || 0;
-    pickedCand = play.pickedCand != null ? play.pickedCand : null;
-    pickedIdx = play.pickedIdx != null ? play.pickedIdx : null;
-    elim = play.elim || []; hardHints = play.hardHints || 0;
-    revivesUsed = play.revivesUsed || 0; revivePending = !!play.revivePending;
-    wrongPick = play.wrongPick != null ? play.wrongPick : null;
-  } else {
-    const prior = legacyResult("twin", date);
-    if (prior) { done = true; won = prior.won; outcomeText = prior.summary; }
+  /* Owner addition (30 Dec 2026): Hard mode serves a DIFFERENT puzzle
+     from Multiple Choice — the next puzzle in the rotation whose ANCHOR
+     differs from the MC puzzle's anchor — so both modes are playable
+     every day. Play state, one-attempt rule and BP awards are PER MODE
+     (play keys "twin-mc" / "twin-hard", award ids "twin" / "twin-hard");
+     the Stat Twin STREAK stays one shared streak: recordTwinResult only
+     records the FIRST finish of the day (either mode) — the second
+     mode's finish earns its own BP but does not touch the streak or the
+     stored daily result. Achievements count each mode's finished play
+     separately (countSolves reads play entries). */
+  const mcIdx = ((dayNumber(date) % bank.length) + bank.length) % bank.length;
+  const pzMC = bank[mcIdx];
+  let pzHard = pzMC;
+  for (let off = 1; off <= bank.length; off++) {
+    const cand = bank[(mcIdx + off) % bank.length];
+    if (cand.anchor !== pzMC.anchor) { pzHard = cand; break; }
   }
-  if (!done) markOpened("twin", date);
-  function save() { setPlay("twin", date, { mode, finished: done, won, outcomeText, hintsUsed, pickedCand, pickedIdx, elim, hardHints, revivesUsed, revivePending, wrongPick }); }
-
+  /* Migration: pre-split saves live under the shared "twin" play key —
+     move them to the mode key matching the mode they were played in
+     (default MC) so a finished game never reopens. */
+  const legacyPlay = getPlay("twin", date);
+  if (legacyPlay) {
+    const target = legacyPlay.mode === "hard" ? "twin-hard" : "twin-mc";
+    if (!getPlay(target, date)) setPlay(target, date, legacyPlay);
+  }
+  function blankModeState() {
+    return { done: false, won: false, outcomeText: "", hintsUsed: 0, pickedCand: null, pickedIdx: null,
+      elim: [], hardHints: 0, revivesUsed: 0, revivePending: false, wrongPick: null, adPhase: null };
+  }
+  function loadModeState(key) {
+    const s = blankModeState();
+    const play = getPlay(key, date);
+    if (play) {
+      s.done = !!play.finished; s.won = !!play.won;
+      s.outcomeText = play.outcomeText || ""; s.hintsUsed = play.hintsUsed || 0;
+      s.pickedCand = play.pickedCand != null ? play.pickedCand : null;
+      s.pickedIdx = play.pickedIdx != null ? play.pickedIdx : null;
+      s.elim = play.elim || []; s.hardHints = play.hardHints || 0;
+      s.revivesUsed = play.revivesUsed || 0; s.revivePending = !!play.revivePending;
+      s.wrongPick = play.wrongPick != null ? play.wrongPick : null;
+    }
+    return s;
+  }
+  const mc = loadModeState("twin-mc");
+  const hd = loadModeState("twin-hard");
+  let mode = (getPlay("twin-mc", date) || {}).uiMode === "hard" ? "hard" : "mc";
+  if (!getPlay("twin-mc", date) && !getPlay("twin-hard", date)) {
+    /* Pre-split daily result with no play entry at all: it belongs to
+       the shared game, which is now MC — MC shows it finished, Hard
+       stays playable. */
+    const prior = legacyResult("twin", date);
+    if (prior) { mc.done = true; mc.won = prior.won; mc.outcomeText = prior.summary; }
+  }
+  function S() { return mode === "mc" ? mc : hd; }
+  function PZ() { return mode === "mc" ? pzMC : pzHard; }
+  function ANC() { return players[PZ().anchor]; }
+  function TWN() { return players[PZ().twin]; }
+  function awardId() { return mode === "hard" ? "twin-hard" : "twin"; }
+  if (!mc.done) markOpened("twin", date);
+  if (!hd.done) markOpened("twin-hard", date);
+  function saveMode(key, s, m) {
+    setPlay(key, date, { mode: m, uiMode: mode, finished: s.done, won: s.won, outcomeText: s.outcomeText, hintsUsed: s.hintsUsed, pickedCand: s.pickedCand, pickedIdx: s.pickedIdx, elim: s.elim, hardHints: s.hardHints, revivesUsed: s.revivesUsed, revivePending: s.revivePending, wrongPick: s.wrongPick });
+  }
+  function save() { saveMode("twin-mc", mc, "mc"); saveMode("twin-hard", hd, "hard"); }
+  function recordTwinResult(wonR, summary) {
+    if (archive) return;
+    if (gameState("twin").results[date]) return; /* first finish of the day already counted */
+    recordResult("twin", date, wonR, summary);
+  }
   function playerCard(p, label) {
     const av = p.portrait
       ? `<div class="avatar"><img src="${esc(psrc(p.portrait))}" alt=""></div>`
@@ -1329,21 +1814,77 @@ async function gameTwin(date, archive) {
         <div class="small">${esc(statMini(p))}</div>
       </div></div></div>`;
   }
-  function anchorCard() { return playerCard(anchor, ""); }
+  function anchorCard() { return playerCard(ANC(), ""); }
+  /* End popup (Twin): mirrors the in-page result view (owner addition,
+     30 Dec 2026) — big twin reveal, similarity line, outcome, hints /
+     revives lines, BP line, plus the compact why-they're-twins summary
+     (overall sim, 3 closest categories, decoy sims in MC / your pick's
+     sim in Hard). The full breakdown table stays in-page. Fired from
+     finalizeMcPick and pickHard only — never on reopen, never while a
+     revive prompt is pending. */
+  function shareDataTwin() {
+    const s = S(), pz = PZ(), twin = TWN();
+    const bp = bpAwardFor(awardId(), date);
+    const chips = [
+      { k: "Similarity", v: `${pz.trueSim.toFixed(1)}%` },
+      { k: "Mode", v: mode === "mc" ? "Multiple choice" : "Hard" },
+    ];
+    if (mode === "hard" && s.pickedIdx != null) chips.push({ k: "Your pick", v: `${simFromVecs(ANC().vec, players[s.pickedIdx].vec).toFixed(1)}%` });
+    else chips.push({ k: "Result", v: s.won ? "Found it" : "Missed" });
+    if (bp && bp.bp > 0) chips.push({ k: "BP earned", v: `+${bp.bp}` });
+    return { gameTitle: "Stat Twin", dateKey: date,
+      headline: `${pz.trueSim.toFixed(1)}% match`,
+      picSrc: twin.portrait || null, picName: twin.name,
+      chips,
+      text: shareFullText("Stat Twin", date, s.outcomeText + hintsLine(s.hintsUsed) + revivedLine(s.revivesUsed) + bpShareLine(awardId(), date)) };
+  }
+  function showEndPopupTwin() {
+    const s = S(), pz = PZ(), anchor = ANC(), twin = TWN();
+    const gaps = anchor.vec.map((v, i) => Math.abs(v - twin.vec[i]));
+    const order = gaps.map((gv, i) => i).sort((a, b) => gaps[a] - gaps[b]);
+    const closestTxt = order.slice(0, 3).map(i => `${MEASURES10[i]} ${Math.round((1 - gaps[i]) * 100)}%`).join(" · ");
+    let extra = "";
+    if (mode === "mc") {
+      extra = `<div class="hint-stack end-rows">${pz.candidates.filter(c => c.idx !== pz.twin).map(c => { const p = players[c.idx]; return `<div class="hint-row"><span class="hint-k">${c.sim.toFixed(1)}%</span><span>${esc(p.name)} (${esc(p.season)}, ${esc(p.team)})</span></div>`; }).join("")}</div>`;
+    } else if (s.pickedIdx != null) {
+      const pick = players[s.pickedIdx];
+      extra = `<p class="win-stats">Your pick: ${esc(pick.name)} (${esc(pick.season)}) — <b>${simFromVecs(anchor.vec, pick.vec).toFixed(1)}%</b> vs the twin's <b>${pz.trueSim.toFixed(1)}%</b></p>`;
+    }
+    const pic = twin.portrait
+      ? `<img class="win-photo" src="${esc(psrc(twin.portrait))}" alt="${esc(twin.name)}">`
+      : `<span class="avatar win-avatar">${esc(initials(twin.name))}</span>`;
+    showEndPopup({
+      shareId: "twEndShare", closeId: "twEndClose", shareData: shareDataTwin(),
+      picHTML: pic,
+      titleHTML: esc(twin.name),
+      bodyHTML: `<p class="win-meta">${esc(twin.season)} · ${esc(twin.team)}</p>
+      <p class="win-stats">${esc(anchor.name)} (${esc(anchor.season)}) ↔ ${esc(twin.name)} — <b>${pz.trueSim.toFixed(1)}%</b> similarity</p>
+      <p class="win-stats">Closest categories: ${esc(closestTxt)}</p>
+      ${extra}
+      <p class="win-line">${s.outcomeText}</p>
+      ${s.hintsUsed ? `<p class="win-stats">💡 Hints used: ${s.hintsUsed}</p>` : ""}
+      ${s.revivesUsed ? `<p class="win-stats">🔁 Revived ×${s.revivesUsed}</p>` : ""}
+      ${bpLineHTML(awardId(), date)}`,
+    });
+  }
   function finalizeMcPick(c) {
+    const s = S(), pz = PZ(), twin = TWN();
     const picked = players[c.idx];
     const correct = c.idx === pz.twin;
-    done = true; won = correct; pickedCand = c.idx;
-    outcomeText = correct
+    s.done = true; s.won = correct; s.pickedCand = c.idx;
+    s.outcomeText = correct
       ? `Nailed it — ${esc(picked.name)} is the twin at ${c.sim.toFixed(1)}%.`
       : `You picked ${esc(picked.name)} (${c.sim.toFixed(1)}% match) — close, but not the twin.`;
-    if (!archive) recordResult("twin", date, correct, `Stat Twin (${rotation}): ${correct ? "found" : "missed"} ${twin.name} ${twin.season} — ${pz.trueSim.toFixed(1)}%`);
+    recordTwinResult(correct, `Stat Twin (${rotation}): ${correct ? "found" : "missed"} ${twin.name} ${twin.season} — ${pz.trueSim.toFixed(1)}%`);
     save();
     /* BP (MC): a correct pick pays 20, minus 5 for each wrong pick
-       made before it (the revived first pick counts), minimum 5. */
-    const wrongBefore = (wrongPick != null && wrongPick !== c.idx) ? 1 : 0;
-    awardBP("twin", date, { base: correct ? Math.max(5, 20 - 5 * wrongBefore) : 0, gateMin: 5, floorSecs: 5, revived: revivesUsed > 0 });
+       made before it (the revived first pick counts), minimum 5.
+       Speed floor 2s (retuned 30 Dec 2026): a one-click MC answer can
+       be legitimately near-instant — 5s flagged real solves. */
+    const wrongBefore = (s.wrongPick != null && s.wrongPick !== c.idx) ? 1 : 0;
+    awardBP("twin", date, { base: correct ? Math.max(5, 20 - 5 * wrongBefore) : 0, gateMin: 5, floorSecs: 2, revived: s.revivesUsed > 0 });
     render();
+    showEndPopupTwin();
   }
   /* "Why they're twins" — end-of-game breakdown (result view only, so it
      never shows while a revive prompt is pending). Category closeness is
@@ -1354,6 +1895,7 @@ async function gameTwin(date, archive) {
      built from — see BUILD_LOG), so every cell shows a real value. */
   const MEASURES10 = ["PTS", "TRB", "AST", "STL", "BLK", "FG%", "3P%", "FT%", "eFG%", "MP"];
   function breakdownHTML() {
+    const anchor = ANC(), twin = TWN();
     const gaps = anchor.vec.map((v, i) => Math.abs(v - twin.vec[i]));
     const order = gaps.map((g2, i) => i).sort((a, b) => gaps[a] - gaps[b]);
     const closest = new Set(order.slice(0, 3));
@@ -1363,142 +1905,165 @@ async function gameTwin(date, archive) {
       const ra = rawOf(anchor, m), rb = rawOf(twin, m);
       const close = Math.round((1 - gaps[i]) * 100);
       return `<tr class="${closest.has(i) ? "bd-close" : i === biggest ? "bd-gap" : ""}">
-        <td>${m}${closest.has(i) ? " ⭐" : ""}${i === biggest ? " · biggest gap" : ""}</td>
-        <td>${ra == null ? "—" : esc(ra)}</td><td>${rb == null ? "—" : esc(rb)}</td>
-        <td style="min-width:90px"><div class="sim-meter"><div style="width:${close}%"></div></div></td>
-        <td>${close}%</td></tr>`;
+        <td>${m}</td><td>${ra == null ? "—" : ra}</td><td>${rb == null ? "—" : rb}</td>
+        <td>${close}% close${closest.has(i) ? " ⭐" : i === biggest ? " — biggest gap" : ""}</td></tr>`;
     }).join("");
-    let extra = "";
+    const pz = PZ(), s = S();
+    let summaryExtra = "";
     if (mode === "mc") {
-      const others = pz.candidates.filter(c => c.idx !== pz.twin);
-      extra = `<p class="small" style="margin-bottom:4px"><b>How close the decoys were:</b></p>` +
-        others.map(c => { const p = players[c.idx]; return `<div class="hint-row"><span class="hint-k">${c.sim.toFixed(1)}%</span><span>${esc(p.name)} (${esc(p.season)}, ${esc(p.team)})</span></div>`; }).join("");
-    } else if (pickedIdx != null) {
-      const pick = players[pickedIdx];
-      const simPick = simFromVecs(anchor.vec, pick.vec);
-      extra = `<div class="hint-row"><span class="hint-k">Your pick</span><span>${esc(pick.name)} (${esc(pick.season)}) — <b>${simPick.toFixed(1)}%</b> similar vs the true twin's <b>${pz.trueSim.toFixed(1)}%</b>.</span></div>`;
+      summaryExtra = `<div class="hint-stack">${pz.candidates.filter(c => c.idx !== pz.twin).map(c => { const p = players[c.idx]; return `<div class="hint-row"><span class="hint-k">${c.sim.toFixed(1)}%</span><span>${esc(p.name)} (${esc(p.season)}, ${esc(p.team)})</span></div>`; }).join("")}</div>`;
+    } else if (s.pickedIdx != null) {
+      const pick = players[s.pickedIdx];
+      summaryExtra = `<p class="sub">Your pick: ${esc(pick.name)} (${esc(pick.season)}) — <b>${simFromVecs(anchor.vec, pick.vec).toFixed(1)}%</b> vs the twin's <b>${pz.trueSim.toFixed(1)}%</b></p>`;
     }
-    return `<div class="mt" id="twBreakdown">
-      <h3 style="font-family:var(--font-display);margin:6px 0">Why they're twins</h3>
-      <p class="small">The model's closest match for ${esc(anchor.name)} — <b>${pz.trueSim.toFixed(1)}%</b> similarity across 10 categories, each percentile-ranked against its own season's league.</p>
-      <div class="row-flex" style="align-items:stretch">${playerCard(anchor, "Anchor")}${playerCard(twin, "The twin")}</div>
-      <table class="stat-table"><thead><tr><th>Category</th><th>${esc(anchor.name.split(" ").slice(-1)[0])}</th><th>${esc(twin.name.split(" ").slice(-1)[0])}</th><th>Closeness</th><th></th></tr></thead><tbody>${rows}</tbody></table>
-      <p class="small">⭐ = 3 closest categories. The values are each player's real per-game season stats (Basketball-Reference); the closeness bars come from the model's percentile vectors, which rank each stat against that season's league.</p>
-      ${extra}</div>`;
+    return `<div class="bd-wrap" id="twBreakdown"><h3>Why they're twins</h3>
+      <p class="sub">${esc(anchor.name)} (${esc(anchor.season)}) ↔ ${esc(twin.name)} (${esc(twin.season)}) — <b>${pz.trueSim.toFixed(1)}%</b> similarity. How close the two seasons are, category by category (100% = identical percentile profile). ⭐ = the three closest categories.</p>
+      ${summaryExtra}
+      <table class="stat-table"><thead><tr><th>Category</th><th>${esc(anchor.name)}</th><th>${esc(twin.name)}</th><th>Closeness</th></tr></thead>
+      <tbody>${rows}</tbody></table></div>`;
   }
   function render() {
-    let body = anchorCard();
-    body += `<div class="mode-tabs mt">
-      <button class="mode-tab ${mode === "mc" ? "active" : ""}" id="tabMc">Multiple choice</button>
-      <button class="mode-tab ${mode === "hard" ? "active" : ""}" id="tabHard">Hard mode — open list</button>
-      <span class="tag ${rotation === "current" ? "hot" : ""}">${rotation === "current" ? "Current-season twins" : "Multi-era twins"}</span></div>`;
-    if (done) {
-      body += `<div class="result-hero"><p class="big">👥 The twin: ${esc(twin.name)}</p>
-        <p class="sub">${esc(anchor.name)} (${esc(anchor.season)}) ↔ ${esc(twin.name)} (${esc(twin.season)}, ${esc(twin.team)}) — similarity <b>${pz.trueSim.toFixed(1)}%</b> by our model.<br>${outcomeText}</p>
-        ${hintsUsed ? `<p class="sub">💡 Hints used: ${hintsUsed}</p>` : ""}
-        ${revivesUsed ? `<p class="sub">🔁 Revived ×${revivesUsed}</p>` : ""}
-        ${bpLineHTML("twin", date)}</div>
-        <div class="row-flex" style="justify-content:center"><button class="btn" id="twShare">Share result</button><a class="btn ghost" href="#/">All games</a></div>
-        ${breakdownHTML()}
-        <p class="small mt">Method: each season is converted to percentile ranks (scoring, rebounding, playmaking, defence, efficiency, minutes) against its own league, then compared — so pace and three-point inflation across eras don't decide the match. Scores are ours, computed from Basketball-Reference season stats.</p>`;
-    } else if (mode === "mc") {
-      const cands = pz.candidates.map(ci => ({ p: players[ci.idx], sim: ci.sim, idx: ci.idx }));
-      const candBtn = (c, i) => {
-        if (elim.includes(c.idx)) return `<button class="option-btn face-btn eliminated" data-cand="${i}" disabled>
-            ${faceHTML(c.p.name, c.p.portrait)}<span class="opt-main"><span class="opt-name">${esc(c.p.name)}</span>
-            <span class="opt-sub">Eliminated by hint</span></span></button>`;
-        if (c.idx === wrongPick) return `<button class="option-btn face-btn wrong" data-cand="${i}" disabled>
-            ${faceHTML(c.p.name, c.p.portrait)}<span class="opt-main"><span class="opt-name">${esc(c.p.name)}</span>
-            <span class="opt-sub">Not the twin — that was your pick</span></span></button>`;
-        return `<button class="option-btn face-btn" data-cand="${i}" ${revivePending ? "disabled" : ""}>
-          ${faceHTML(c.p.name, c.p.portrait)}<span class="opt-main"><span class="opt-name">${esc(c.p.name)}</span>
-          <span class="opt-sub">${esc(c.p.season)} · ${esc(c.p.team)} · ${esc(c.p.pos)}<br>${esc(statMini(c.p))}</span></span>
-        </button>`;
-      };
-      body += `<div class="options-grid">${cands.map(candBtn).join("")}</div>`;
-      if (revivePending) {
-        body += revivePromptHTML("tw", "twin", date, adPhase, "Revive for <b>one extra pick</b>. If that pick is wrong too, the game is over. The twin stays hidden unless you give up.");
-      } else {
-        body += `${hintBarHTML("twHint", "💡 Use hint — eliminate one candidate",
-          cands.filter(c => c.idx !== pz.twin && !elim.includes(c.idx)).length <= 1 ? "Only one wrong candidate left — no more eliminations." : "")}
-        <p class="small">One pick. Who is ${esc(anchor.name)}'s statistical twin?</p>`;
-      }
-    } else {
-      body += `${hardHints >= 1 ? `<div class="hint-row" style="margin-bottom:8px"><span class="hint-k">Hint</span><span>The twin played for <b>${esc(twin.team)}</b> (${esc(twin.season)}).</span></div>` : ""}
-        ${hardHints >= 2 ? `<div class="hint-row" style="margin-bottom:8px"><span class="hint-k">Hint</span><span>The twin is a <b>${esc(twin.pos)}</b>.</span></div>` : ""}
-        ${hintBarHTML("twHint", hardHints === 0 ? "💡 Use hint — reveal the twin's team" : "💡 Use hint — reveal the twin's position",
-          hardHints >= 2 ? "Both hard-mode hints are revealed." : "")}
-        <input class="guess-input picker-bar" id="twSearch" placeholder="Search any player-season in the dataset — tap to pick…" autocomplete="off" readonly>
-        <p class="small mt">Pick any player-season. You're scored on how close your pick's similarity is to the true twin's.</p>`;
-    }
-    view.innerHTML = gameShell(g, date, archive, body);
-    $("#tabMc").addEventListener("click", () => { mode = "mc"; save(); render(); });
-    $("#tabHard").addEventListener("click", () => { mode = "hard"; save(); render(); });
-    if (done) {
-      $("#twShare").addEventListener("click", () => showModal(`<h3 style="margin-top:0">Share</h3>` + shareBlock("Stat Twin", date, outcomeText + hintsLine(hintsUsed) + revivedLine(revivesUsed) + bpShareLine("twin", date))));
-      return;
-    }
-    if (revivePending) {
-      wireRevivePrompt("tw", "twin", date,
-        () => adPhase, v => { adPhase = v; }, () => render(),
-        () => { revivesUsed++; revivePending = false; save(); render(); },
-        () => { revivePending = false; const c = pz.candidates.find(x => x.idx === wrongPick); if (c) finalizeMcPick(c); else { done = true; save(); render(); } });
-      return;
-    }
-    const hb = $("#twHint");
-    if (hb) hb.addEventListener("click", () => {
-      if (!spendHint()) return;
-      hintsUsed++;
-      if (mode === "mc") {
-        const target = pz.candidates.find(c => c.idx !== pz.twin && !elim.includes(c.idx));
-        if (target) elim.push(target.idx);
-      } else {
-        hardHints++;
-      }
-      save();
-      render();
-    });
+    const s = S(), pz = PZ(), anchor = ANC(), twin = TWN();
+    let body = "";
     if (mode === "mc") {
-      $$(".option-btn").forEach(btn => btn.addEventListener("click", () => {
-        const c = pz.candidates[Number(btn.dataset.cand)];
-        if (elim.includes(c.idx) || c.idx === wrongPick) return;
-        const correct = c.idx === pz.twin;
-        if (!correct && revivesUsed < 1) {
-          /* A loss in MC earns a revive prompt before any reveal: one
-             revive, one extra pick; a second wrong pick ends it. */
-          wrongPick = c.idx; pickedCand = c.idx; revivePending = true;
-          save();
-          render();
-          return;
-        }
-        finalizeMcPick(c);
-      }));
-    } else {
-      const search = $("#twSearch");
-      function pickHard(i) {
-        const pick = players[i];
-        const simPick = simFromVecs(anchor.vec, pick.vec);
-        const pts = i === pz.twin ? 100 : Math.round((simPick / pz.trueSim) * 100);
-        done = true; won = pts >= 90; pickedIdx = i;
-        outcomeText = i === pz.twin
-          ? `Perfect — you found the twin exactly. Score 100/100.`
-          : `Your pick ${esc(pick.name)} (${esc(pick.season)}) scores ${simPick.toFixed(1)}% — worth ${pts}/100 against the true twin's ${pz.trueSim.toFixed(1)}%.`;
-        if (!archive) recordResult("twin", date, pts >= 90, `Stat Twin hard (${rotation}): scored ${pts}/100 (twin: ${twin.name} ${twin.season})`);
-        save();
-        /* BP (Twin Hard — our rule, see BUILD_LOG): picking the twin
-           itself, or any pick at least as similar as the twin, pays
-           30. Otherwise a near-miss pays floor(pickSim / 4), capped
-           at 20 — so a 60%-similar pick earns 15, a coin-flip pick
-           earns single digits. No revive exists in this mode. */
-        awardBP("twin", date, { base: (i === pz.twin || simPick >= pz.trueSim) ? 30 : Math.min(20, Math.floor(simPick / 4)), gateMin: 0, floorSecs: 8, revived: false });
-        render();
+      if (s.revivePending) {
+        body = revivePromptHTML("tw", "twin", date, s.adPhase,
+          "Watch a short ad (or use a revive) for <b>one more pick</b>. The twin stays hidden until you decide.");
+      } else if (s.done) {
+        body = "";
+      } else {
+        const cands = pz.candidates.map((c, ci) => {
+          const p = players[c.idx];
+          const isElim = s.elim.includes(c.idx);
+          const isWrong = s.wrongPick === c.idx;
+          return `<button class="option-btn face-btn ${isElim ? "eliminated" : ""} ${isWrong ? "wrong" : ""}" data-cand="${ci}" ${isElim || isWrong ? "disabled" : ""}>
+            ${faceHTML(p.name, p.portrait)}
+            <span><span class="opt-name">${esc(p.name)}</span>
+            <span class="opt-sub">${esc(p.season)} · ${esc(p.team)} · ${esc(p.pos)}</span></span>
+          </button>`;
+        }).join("");
+        body = `<div class="options-grid">${cands}</div>
+          <div class="row" style="margin-top:12px"><button class="btn small ghost" id="twHint" ${hintInfo().balance <= 0 ? "disabled" : ""}>💡 Hint — eliminate one wrong option (${hintInfo().balance} left)</button></div>`;
       }
+    } else {
+      const shownHints = HINT_TEXTS.slice(0, s.hardHints);
+      body = `<div class="panel" style="background:var(--bg2)">
+        ${s.done ? "" : `<div class="field"><label>Your pick — any player-season in the dataset</label>
+          <button type="button" class="picker-open" id="twSearch">🔍 Search any player-season in the dataset…</button></div>`}
+        ${s.hardHints < HINT_TEXTS.length && !s.done ? `<button class="btn small ghost" id="twHardHintBtn" ${hintInfo().balance <= 0 ? "disabled" : ""}>💡 Hint (${hintInfo().balance} left)</button>` : ""}
+        ${shownHints.length ? `<div class="hint-stack">${shownHints.map((h, i) => `<div class="hint-row"><span class="hint-k">Hint ${i + 1}</span><span>${h(anchor, twin)}</span></div>`).join("")}</div>` : ""}
+      </div>`;
+    }
+    const twinResult = s.done ? `<div class="panel result">
+      <div class="row" style="align-items:flex-start"><div class="grow">
+        <div class="result-title">👥 The twin: ${esc(twin.name)}</div>
+        <p>${esc(anchor.name)} (${esc(anchor.season)}, ${esc(anchor.team)}) ↔ ${esc(twin.name)} (${esc(twin.season)}, ${esc(twin.team)}) — <b>${pz.trueSim.toFixed(1)}%</b> similarity.</p>
+        ${mode === "hard" && s.pickedIdx != null ? `<p class="sub">Your pick's match score: ${simFromVecs(anchor.vec, players[s.pickedIdx].vec).toFixed(1)}/100</p>` : ""}
+        <p>${s.outcomeText}</p>
+        ${s.hintsUsed ? `<p class="sub">💡 Hints used: ${s.hintsUsed}</p>` : ""}
+        ${s.revivesUsed ? `<p class="sub">🔁 Revived ×${s.revivesUsed}</p>` : ""}
+        ${bpLineHTML(awardId(), date)}
+      </div></div>
+      <div class="row" style="margin-top:10px"><button class="btn small" id="twShareBtn">📤 Share result</button></div>
+    </div>
+    ${breakdownHTML()}` : "";
+    view.innerHTML = `
+      <button class="backlink" data-nav="#/">← All games</button>
+      <h2>${g.icon} ${g.name} ${archive ? `<span class="tag">ARCHIVE · ${fmtDate(date)}</span>` : ""}</h2>
+      <p class="sub">Two player-seasons with near-identical stat profiles. Find the twin. <b>Today's rotation: ${rotation === "era" ? "Era (all-time greats)" : "Current (today's stars)"}.</b> Multiple Choice and Hard serve <b>different puzzles</b> today — play both.</p>
+      <div class="tabs">
+        <button id="tabMc" data-mode="mc" class="${mode === "mc" ? "on" : ""}">Multiple Choice${mc.done ? " ✓" : ""}</button>
+        <button id="tabHard" data-mode="hard" class="${mode === "hard" ? "on" : ""}">Hard — name any season${hd.done ? " ✓" : ""}</button>
+      </div>
+      <div class="flex">${anchorCard()}${twinResult ? "" : playerCard({ name: "?", season: "???", team: "?", pos: "?", stats: twin.stats, portrait: undefined }, "The twin")}</div>
+      ${body}
+      ${twinResult}`;
+    view.querySelectorAll("[data-mode]").forEach(b => b.addEventListener("click", () => { mode = b.dataset.mode; save(); render(); }));
+    const shareBtn = document.getElementById("twShareBtn");
+    if (shareBtn) shareBtn.addEventListener("click", () => showShareCard(shareDataTwin()));
+    if (mode === "mc") {
+      if (s.revivePending) {
+        wireRevivePrompt("tw", "twin", date,
+          () => mc.adPhase, v => { mc.adPhase = v; },
+          render,
+          () => { mc.revivePending = false; mc.revivesUsed++; save(); render(); },
+          () => {
+            mc.revivePending = false; mc.done = true; mc.won = false;
+            const wp = mc.wrongPick != null ? players[mc.wrongPick] : null;
+            const wpSim = wp ? simFromVecs(players[pzMC.anchor].vec, wp.vec) : 0;
+            mc.outcomeText = wp ? `You picked ${esc(wp.name)} (${wpSim.toFixed(1)}% match) \u2014 close, but not the twin.` : "Not this time.";
+            recordTwinResult(false, `Stat Twin (${rotation}): missed ${players[pzMC.twin].name} ${players[pzMC.twin].season} \u2014 ${pzMC.trueSim.toFixed(1)}%`);
+            save();
+            awardBP("twin", date, { base: 0, gateMin: 5, floorSecs: 2, revived: mc.revivesUsed > 0 });
+            render();
+            showEndPopupTwin();
+          });
+      } else if (!s.done) {
+        view.querySelectorAll("[data-cand]").forEach(b => b.addEventListener("click", () => {
+          const c = pzMC.candidates[Number(b.dataset.cand)];
+          if (!c || mc.done) return;
+          if (c.idx === pzMC.twin) { finalizeMcPick(c); return; }
+          /* Wrong first pick (MC): don't end the game \u2014 offer the revive
+             decision with the answer still hidden. The one revive is
+             spent (revivesUsed > 0) \u2192 the next miss stands as the result. */
+          if (mc.revivesUsed === 0) {
+            mc.wrongPick = c.idx; mc.revivePending = true; save(); render();
+          } else {
+            finalizeMcPick(c);
+          }
+        }));
+        const hintBtn = document.getElementById("twHint");
+        if (hintBtn) hintBtn.addEventListener("click", () => {
+          if (!spendHint()) return;
+          const wrong = pzMC.candidates.filter(c => c.idx !== pzMC.twin && !mc.elim.includes(c.idx) && c.idx !== mc.wrongPick);
+          /* Deterministic: eliminate the least-similar remaining wrong
+             candidate (the most clearly wrong one). */
+          if (wrong.length) mc.elim.push(wrong.reduce((a, b) => (b.sim < a.sim ? b : a)).idx);
+          mc.hintsUsed++; save(); render();
+        });
+      }
+    } else {
+      const hardHintBtn = document.getElementById("twHardHintBtn");
+      if (hardHintBtn) hardHintBtn.addEventListener("click", () => {
+        const cur = S();
+        if (!spendHint()) return;
+        cur.hardHints++; cur.hintsUsed++; save(); render();
+      });
+      const search = document.getElementById("twSearch");
       if (search) search.addEventListener("click", () => openPicker({
         title: "Pick a player-season", placeholder: "Search any player-season in the dataset…",
         items: players.map((pp, i) => ({ primary: pp.name, secondary: `${pp.season} · ${pp.team} · ${pp.pos}`, value: i })),
         onPick: it => pickHard(it.value),
       }));
     }
+  }
+  const HINT_TEXTS = [
+    (a, t) => `The twin played in the <b>${t.season.slice(0, 4) < a.season.slice(0, 4) ? "earlier" : t.season.slice(0, 4) > a.season.slice(0, 4) ? "later" : "same"} era</b> as the anchor.`,
+    (a, t) => `The twin's team: <b>${esc(t.team)}</b> (${esc(t.season)}).`,
+    (a, t) => `The twin is <b>${esc(t.name)}</b>.`,
+  ];
+  function pickHard(i) {
+    const s = S(), pz = PZ(), anchor = ANC(), twin = TWN();
+    if (s.done) return;
+    const pick = players[i];
+    const simPick = simFromVecs(anchor.vec, pick.vec);
+    const isTwin = i === pz.twin;
+    const great = simPick >= pz.trueSim;
+    s.done = true; s.won = isTwin || great; s.pickedIdx = i;
+    s.outcomeText = isTwin
+      ? `Named the exact twin — ${esc(pick.name)} (${esc(pick.season)}), ${pz.trueSim.toFixed(1)}%.`
+      : great
+        ? `Your pick ${esc(pick.name)} (${esc(pick.season)}) scores ${simPick.toFixed(1)}% — as close as the twin itself (${pz.trueSim.toFixed(1)}%). Counts!`
+        : `${esc(pick.name)} (${esc(pick.season)}) scores ${simPick.toFixed(1)}% — the twin was closer at ${pz.trueSim.toFixed(1)}%.`;
+    recordTwinResult(s.won, `Stat Twin (${rotation}) hard: ${s.won ? "found" : "missed"} ${twin.name} ${twin.season} — ${pz.trueSim.toFixed(1)}%`);
+    save();
+    /* BP (Hard): naming the twin — or any season at least as similar —
+       pays 30; otherwise the pick's similarity scaled down (cap 20).
+       Award id "twin-hard" (per-mode award), streak stays the shared
+       "twin" streak via streakId. */
+    awardBP("twin-hard", date, { base: (isTwin || great) ? 30 : Math.min(20, Math.floor(simPick / 4)), gateMin: 0, floorSecs: 8, revived: false, streakId: "twin" });
+    render();
+    showEndPopupTwin();
   }
   render();
 }
@@ -1547,6 +2112,12 @@ async function gameThatGame(date, archive) {
   const g = GAMES[1];
   const data = await loadData("games");
   const pz = puzzleForDate(data.games, date);
+  /* End-popup picture, resolved once up front via the shared chain:
+     twin-pool CDN headshot → Shot Chart bank era portrait → null
+     (the popup then falls back to a snapshot of this game's own
+     win-probability chart). Bank coverage: 20 pool / 10 shots / 1
+     chart — see BUILD_LOG. */
+  const scorerPortrait = pz.topScorer ? await portraitForName(pz.topScorer.name) : null;
   const MAX = 5;
   /* Win probability is the DEFAULT chart view (owner, 30 Dec 2026);
      the toggle still offers the margin curve. */
@@ -1656,24 +2227,22 @@ async function gameThatGame(date, archive) {
     if (sameEra) return "Same era, different teams.";
     return "Different era, different teams.";
   }
-  /* Smart candidate list: a candidate is ruled out only by facts the
-     player has actually been shown — and never the correct game.
-     Known from the start: stage + era (bubbles) and the final margin
-     (derivable from the public final-score box). Ladder facts grey
-     only once revealed (scorer at 2 guesses, year at 3, conference at
-     4 — the same guess counts that earned them under the old ladder),
-     as do spent wallet facts. */
+  /* Candidate greying (owner fix, 30 Dec 2026): a candidate may ONLY
+     be ruled out by facts the player has unlocked through the clue
+     ladder — Top Scorer, The Year, Winner's Conference (revealed at
+     ladder levels 1/2/3 = guess counts 2/3/4) — and never the correct
+     game. Public facts must NEVER grey, tag or disable a candidate:
+     stage, era and the final margin/score are on screen from the
+     start, and with a bank heavy on Finals games they collapsed some
+     puzzles to a single enabled candidate (the game solved itself).
+     Wallet team reveals no longer grey either — the revealed teams
+     are shown in the hint stack for the player to use manually. */
   function ruledOut(x) {
     if (x.id === pz.id) return false;
-    if (x.round !== pz.round) return true;
-    if (eraOfYear(x.year) !== eraOfYear(pz.year)) return true;
-    if (Math.abs(x.finalHome - x.finalAway) !== curveStats.fm) return true;
     const u = guesses.length;
     if (u >= 2 && pz.topScorer && x.topScorer && x.topScorer.name !== pz.topScorer.name) return true;
     if (u >= 3 && x.year !== pz.year) return true;
     if (u >= 4 && confOf(winnerOf(x)) !== confOf(winTeam)) return true;
-    if (facts >= 1 && winnerOf(x) !== winTeam) return true;
-    if (facts >= 2 && loserOf(x) !== loseTeam) return true;
     return false;
   }
   function historyHTML() {
@@ -1688,6 +2257,45 @@ async function gameThatGame(date, archive) {
   function shareText() {
     if (legacySummary) return legacySummary;
     return `${won ? "📈 Got it in " + guesses.length + "/" + maxGuesses() : "📉 Missed it"} — ${pz.label}${hintsLine(hintsUsed)}${revivedLine(revivesUsed)}${bpShareLine("thatgame", date)}`;
+  }
+  /* End popup (NTG): fired from the guess that finishes the game and
+     from the revive give-up — never while a revive prompt is pending.
+     The blurb is a template over stored fields only (top scorer,
+     biggest lead, lead changes, OT flag) — no invented facts. */
+  function shareData() {
+    const bp = bpAwardFor("thatgame", date);
+    return { gameTitle: "Name That Game", dateKey: date,
+      headline: won ? `Called it in ${guesses.length} guess${guesses.length === 1 ? "" : "es"}` : "Missed it",
+      picSrc: scorerPortrait || null, picName: pz.topScorer ? pz.topScorer.name : "",
+      picChartHTML: scorerPortrait ? null : chartSVG(pz.wp, true),
+      chips: [
+        { k: "Guesses", v: `${guesses.length}/${maxGuesses()}` },
+        { k: "Final", v: `${pz.finalAway}–${pz.finalHome}` },
+        ...(pz.topScorer ? [{ k: "Top scorer", v: `${pz.topScorer.name} · ${pz.topScorer.points} pts` }] : []),
+        ...(bp && bp.bp > 0 ? [{ k: "BP earned", v: `+${bp.bp}` }] : []),
+      ],
+      text: shareFullText("Name That Game", date, shareText()) };
+  }
+  function showEndPopupNTG() {
+    const pic = scorerPortrait
+      ? `<img class="win-photo" src="${esc(psrc(scorerPortrait))}" alt="${esc(pz.topScorer.name)}">`
+      : `<div class="end-chart">${chartSVG(pz.wp, true)}</div>`;
+    const otTxt = curveStats.ot === 0 ? "no overtime" : curveStats.ot === 1 ? "an overtime" : `${curveStats.ot} overtimes`;
+    const blurb = pz.topScorer
+      ? `${esc(pz.topScorer.name)} led all scorers with ${pz.topScorer.points} points, in a game with a biggest lead of ${curveStats.biggest} and ${curveStats.changes} lead changes and ${otTxt}.`
+      : `A game with a biggest lead of ${curveStats.biggest} and ${curveStats.changes} lead changes and ${otTxt}.`;
+    showEndPopup({
+      shareId: "tgEndShare", closeId: "tgEndClose", shareData: shareData(),
+      picHTML: pic,
+      titleHTML: esc(pz.label),
+      bodyHTML: `<p class="win-meta">${fmtDate(pz.id)}</p>
+      <p class="win-stats">Final: ${esc(pz.away)} ${pz.finalAway} @ ${esc(pz.home)} ${pz.finalHome}${pz.topScorer ? `<br>Top scorer: ${esc(pz.topScorer.name)} — ${pz.topScorer.points} points` : ""}<br>Biggest lead: ${curveStats.biggest} · Lead changes: ${curveStats.changes} · ${curveStats.ot === 0 ? "No OT" : curveStats.ot === 1 ? "OT" : curveStats.ot + "OT"}</p>
+      <p class="win-stats">${blurb}</p>
+      <p class="win-line">${won ? `📈 Called it in ${guesses.length}/${maxGuesses()}!` : "📉 Missed it"}</p>
+      ${hintsUsed ? `<p class="win-stats">💡 Hints used: ${hintsUsed}</p>` : ""}
+      ${revivesUsed ? `<p class="win-stats">🔁 Revived ×${revivesUsed}</p>` : ""}
+      ${bpLineHTML("thatgame", date)}`,
+    });
   }
   function render(msg, cls) {
     view.innerHTML = gameShell(g, date, archive, `
@@ -1721,9 +2329,9 @@ async function gameThatGame(date, archive) {
     if (revivePending && !finished) wireRevivePrompt("tg", "thatgame", date,
       () => adPhase, v => { adPhase = v; }, () => render(),
       () => { revivesUsed++; revivePending = false; save(); render("Revived — one extra guess.", "good"); },
-      () => { revivePending = false; finished = true; won = false; if (!archive) recordResult("thatgame", date, false, `Name That Game: missed (${pz.label})`); save(); doAward(); render(); });
+      () => { revivePending = false; finished = true; won = false; if (!archive) recordResult("thatgame", date, false, `Name That Game: missed (${pz.label})`); save(); doAward(); render(); showEndPopupNTG(); });
     if (finished) {
-      $("#tgShare").addEventListener("click", () => showModal(`<h3 style="margin-top:0">Share</h3>` + shareBlock("Name That Game", date, shareText())));
+      $("#tgShare").addEventListener("click", () => showShareCard(shareData()));
       return;
     }
     if (revivePending) return; // prompt is wired above; no guessing controls
@@ -1759,6 +2367,7 @@ async function gameThatGame(date, archive) {
       save();
       if (finished) doAward();
       render(finished ? "" : fb, "bad");
+      if (finished) showEndPopupNTG();
     }
   }
   render();
@@ -1812,7 +2421,9 @@ async function gameRunnerUp(date, archive) {
      run pays 0 outright (gateMin 0): the stage prizes only pay for a
      legitimately paced run. */
   function finishAward() {
-    awardBP("runnerup", date, { base: (won2 ? 15 : 0) + (won3 ? 10 : 0), gateMin: 0, floorSecs: 6, revived: revivesUsed > 0 });
+    /* HARD bonus: Runner-Up's base is multiplied by 1.1 (hardMult) —
+       see awardBP. Speed floor 4s (retuned 30 Dec 2026), gate min 0. */
+    awardBP("runnerup", date, { base: (won2 ? 15 : 0) + (won3 ? 10 : 0), gateMin: 0, floorSecs: 4, revived: revivesUsed > 0, hardMult: 1.1 });
   }
   const opts2 = seededShuffle([pz.second, pz.third, pz.field[3], pz.field[4]].filter(Boolean), date + "ru2");
   const opts3 = seededShuffle(pz.field.slice(2, 5), date + "ru3");
@@ -1821,6 +2432,44 @@ async function gameRunnerUp(date, archive) {
     if (elim.includes(o.player)) return `<button class="option-btn face-btn eliminated" disabled>${face}<span class="opt-main"><span class="opt-name">${esc(o.player)}</span><span class="opt-sub">Eliminated by hint</span></span></button>`;
     if (o.player === wrongPick) return `<button class="option-btn face-btn wrong" disabled>${face}<span class="opt-main"><span class="opt-name">${esc(o.player)}</span><span class="opt-sub">Not them — that was your pick</span></span></button>`;
     return `<button class="option-btn face-btn" data-p="${esc(o.player)}" ${revivePending ? "disabled" : ""}>${face}<span class="opt-main"><span class="opt-name">${esc(o.player)}</span>${sub ? `<span class="opt-sub">${sub}</span>` : ""}</span></button>`;
+  }
+  /* End popup (Runner-Up): fired only when the game reaches stage 2
+     (finished) — from the correct-3rd pick and from failStage, which
+     is also the revive give-up path, so it can only appear after any
+     pending revive has resolved. Winner's portrait via the same
+     ruFaces chain as the options (shots bank → twin pool), initials
+     fallback. Vote lines use the stored share (and first-place votes
+     where the data carries them). */
+  function shareData() {
+    const bp = bpAwardFor("runnerup", date);
+    return { gameTitle: "Runner-Up", dateKey: date,
+      headline: won2 ? "Found the runner-up" : "Not this time",
+      picSrc: ruFaces[pz.winner.player] || null, picName: pz.winner.player,
+      chips: [
+        { k: "Award", v: `${pz.season} ${pz.award}` },
+        { k: "2nd place", v: won2 ? "✓" : "✗" },
+        { k: "3rd place", v: won3 ? "✓" : "✗" },
+        ...(bp && bp.bp > 0 ? [{ k: "BP earned", v: `+${bp.bp}` }] : []),
+      ],
+      text: shareFullText("Runner-Up", date, `🥈 ${pz.season} ${pz.award} — 2nd: ${won2 ? "✓" : "✗"} · 3rd: ${won3 ? "✓" : "✗"}${hintsLine(hintsUsed)}${revivedLine(revivesUsed)}${bpShareLine("runnerup", date)}`) };
+  }
+  function showEndPopupRU() {
+    const pic = ruFaces[pz.winner.player]
+      ? `<img class="win-photo" src="${esc(psrc(ruFaces[pz.winner.player]))}" alt="${esc(pz.winner.player)}">`
+      : `<span class="avatar win-avatar">${esc(initials(pz.winner.player))}</span>`;
+    const votes = o => `${o.share} share${o.first != null ? ` · ${o.first} first-place votes` : ""}`;
+    showEndPopup({
+      shareId: "ruEndShare", closeId: "ruEndClose", shareData: shareData(),
+      picHTML: pic,
+      titleHTML: esc(pz.winner.player),
+      bodyHTML: `<p class="win-meta">${esc(pz.season)} ${esc(pz.award)} winner</p>
+      <div class="hint-stack end-rows">
+        <div class="hint-row"><span class="hint-k">2nd</span><span><b>${esc(pz.second.player)}</b> — ${esc(votes(pz.second))} · You: ${won2 ? "✓" : "✗"}</span></div>
+        <div class="hint-row"><span class="hint-k">3rd</span><span><b>${esc(pz.third.player)}</b> — ${esc(votes(pz.third))} · You: ${won3 ? "✓" : "✗"}</span></div>
+      </div>
+      <p class="win-line">${won2 ? "🥈 Runner-Up found" : "🥈 Not this time"}</p>
+      ${bpLineHTML("runnerup", date)}`,
+    });
   }
   function failStage() {
     /* The stage's pick was wrong and no revive is left for it (or the
@@ -1832,7 +2481,7 @@ async function gameRunnerUp(date, archive) {
       if (!archive) recordResult("runnerup", date, won2, `Runner-Up ${pz.season} ${pz.award}: 2nd ${won2 ? "✓" : "✗"}${won3 ? ", 3rd ✓" : ""}`);
     }
     save();
-    if (stage === 2) finishAward();
+    if (stage === 2) { finishAward(); render(); showEndPopupRU(); return; }
     render();
   }
   function pickStage(player) {
@@ -1846,7 +2495,7 @@ async function gameRunnerUp(date, archive) {
       }
       wrongPick = null;
       save();
-      if (stage === 2) finishAward();
+      if (stage === 2) { finishAward(); render(); showEndPopupRU(); return; }
       render();
       return;
     }
@@ -1921,7 +2570,7 @@ async function gameRunnerUp(date, archive) {
       if (b.disabled) return;
       pickStage(b.dataset.p);
     }));
-    else { const sh = $("#ruShare"); if (sh) sh.addEventListener("click", () => showModal(`<h3 style="margin-top:0">Share</h3>` + shareBlock("Runner-Up", date, `🥈 ${pz.season} ${pz.award} — 2nd: ${won2 ? "✓" : "✗"} · 3rd: ${won3 ? "✓" : "✗"}${hintsLine(hintsUsed)}${revivedLine(revivesUsed)}${bpShareLine("runnerup", date)}`))); }
+    else { const sh = $("#ruShare"); if (sh) sh.addEventListener("click", () => showShareCard(shareData())); }
   }
   render();
 }
@@ -2080,8 +2729,19 @@ async function gameTree(date, archive) {
       render();
     });
     const sh = $("#trShare");
-    if (sh) sh.addEventListener("click", () => showModal(`<h3 style="margin-top:0">Share</h3>` + shareBlock("Trade Tree", date,
-      legacySummary || `🌳 "${tree.title}" — ${score}/${blanks} links right${hintsLine(hintsUsed)}${revivedLine(revivesUsed)}${bpShareLine("tree", date)}`)));
+    if (sh) sh.addEventListener("click", () => {
+      const bp = bpAwardFor("tree", date);
+      showShareCard({ gameTitle: "Trade Tree", dateKey: date,
+        headline: `${score}/${blanks} links right`,
+        picEmoji: "🌳", picName: "",
+        chips: [
+          { k: "Links", v: `${score}/${blanks}` },
+          { k: "Hints used", v: String(hintsUsed) },
+          ...(bp && bp.bp > 0 ? [{ k: "BP earned", v: `+${bp.bp}` }] : []),
+        ],
+        text: shareFullText("Trade Tree", date,
+          legacySummary || `🌳 "${tree.title}" — ${score}/${blanks} links right${hintsLine(hintsUsed)}${revivedLine(revivesUsed)}${bpShareLine("tree", date)}`) });
+    });
   }
   render();
 }
@@ -2113,7 +2773,7 @@ function storeBuyBtn(label, price, balance, extraDisabled) {
   const note = !afford ? `Need ${price - balance} more BP` : "";
   return `<button type="button" class="btn" ${disabled ? "disabled" : ""}>${label} — ${price} BP</button>${note ? `<span class="small">${note}</span>` : ""}`;
 }
-function renderStore() {
+function renderStore(params) {
   checkAchievements();
   const bp = loadBP();
   const bal = bp.balance;
@@ -2125,20 +2785,39 @@ function renderStore() {
         <div class="small">Owned: <b>${p.ownedLabel(owned)}</b></div></div></div>
       <div class="store-buy" data-perk="${p.id}">${storeBuyBtn("Buy", p.price, bal, !p.canBuy())}</div></div>`;
   }).join("");
-  const cosRows = COSMETICS.map(c => {
+  const cosRow = c => {
     const owned = bp.cosmetics.owned.includes(c.id);
     const equipped = bp.cosmetics.equipped[c.cat] === c.key;
-    const avail = seasonalAvailable(c);
+    const avail = cosmeticAvailable(c);
+    const claimable = !owned && !!c.premiumFree && isPremium();
     let action;
-    if (!owned) action = `<span data-cos="${c.id}">${storeBuyBtn("Buy", c.price, bal, !avail)}</span>${!avail ? `<span class="small">Out of season</span>` : ""}`;
+    if (claimable) action = `<span data-claim="${c.id}"><button type="button" class="btn">Claim — FREE for Premium</button></span>`;
+    else if (!owned) action = `<span data-cos="${c.id}">${storeBuyBtn("Buy", c.price, bal, !avail)}</span>${!avail ? `<span class="small">${c.limited ? "Not this week" : "Out of season"}</span>` : ""}${c.premiumFree ? `<span class="small">FREE for Premium</span>` : ""}`;
     else if (equipped) action = `<button type="button" class="btn ghost" data-unequip="${c.cat}">Equipped ✓ — unequip</button>`;
     else action = `<button type="button" class="btn" data-equip="${c.id}">Equip</button>`;
+    const icon = c.cat === "pic" ? avatarHTML("store-av", c.key, null)
+      : c.cat === "frame" ? avatarHTML("store-av", null, c.key)
+      : c.cat === "theme" ? "🎨" : c.cat === "share" ? "🃏" : c.cat === "flame" ? "🔥" : "🧊";
+    const priceLine = owned ? "Owned" : claimable ? "FREE for Premium · or " + c.price + " BP" : c.price + " BP";
     return `<div class="store-item">
-      <div class="store-main"><span class="store-icon">${c.cat === "theme" ? "🎨" : c.cat === "share" ? "🃏" : c.cat === "flame" ? "🔥" : "🧊"}</span>
+      <div class="store-main"><span class="store-icon">${icon}</span>
         <div><div class="store-name">${esc(c.name)} <span class="tag">${esc(c.kind)}</span></div><div class="small">${esc(c.desc)}</div>
-        <div class="small">${owned ? "Owned" : c.price + " BP"}</div></div></div>
+        <div class="small">${priceLine}</div></div></div>
       <div class="store-buy">${action}</div></div>`;
-  }).join("");
+  };
+  const cosRows = COSMETICS.filter(c => !c.limited && c.cat !== "pic" && c.cat !== "frame").map(cosRow).join("");
+  const profileRows = COSMETICS.filter(c => !c.limited && (c.cat === "pic" || c.cat === "frame")).map(cosRow).join("");
+  const lim = limitedItem();
+  const defaultPicRow = `<div class="store-item">
+      <div class="store-main"><span class="store-icon">${avatarHTML("store-av", null, null)}</span>
+        <div><div class="store-name">Classic Ball <span class="tag">Profile picture · Default</span></div><div class="small">Your starter ball — it turns gold while Premium is active.</div>
+        <div class="small">Owned</div></div></div>
+      <div class="store-buy">${bp.cosmetics.equipped.pic === null ? `<span class="small">Equipped ✓</span>` : `<button type="button" class="btn ghost" data-unequip="pic">Equip default</button>`}</div></div>`;
+  const defaultFrameRow = `<div class="store-item">
+      <div class="store-main"><span class="store-icon">${avatarHTML("store-av", null, null)}</span>
+        <div><div class="store-name">Bronze Ring <span class="tag">Profile frame · Default</span></div><div class="small">The standard thin bronze ring every player starts with.</div>
+        <div class="small">Owned</div></div></div>
+      <div class="store-buy">${bp.cosmetics.equipped.frame === null ? `<span class="small">Equipped ✓</span>` : `<button type="button" class="btn ghost" data-unequip="frame">Equip default</button>`}</div></div>`;
   const achRows = ACHIEVEMENTS.map(a => {
     const un = bp.achievements[a.id];
     return `<div class="store-item"><div class="store-main"><span class="store-icon">${un ? "🏆" : "🔒"}</span>
@@ -2149,9 +2828,15 @@ function renderStore() {
     ${toastHTML()}
     <div class="panel">
       <div class="game-head"><h2>🛒 Store</h2>
-      <p>Your balance: <b>🪙 ${bal} BP</b> · Lifetime earned: ${bp.totalEarned} BP. Points are earned by finishing puzzles — streaks multiply them (see Heat Check on the home page). BP never buys anything with real-world value.</p></div>
+      <p>Your balance: <b>🪙 ${bal} BP</b> · Lifetime earned: ${bp.totalEarned} BP. Points are earned by finishing puzzles — streaks multiply them (see the Heat Check dropdown in the header). BP never buys anything with real-world value.</p></div>
       <h3 class="store-h">Perks</h3>
       ${perkRows}
+      <h3 class="store-h">Limited — this week only</h3>
+      <div data-limited="${lim.id}">${cosRow(lim)}</div>
+      <h3 class="store-h">Profile pictures &amp; frames</h3>
+      ${defaultPicRow}
+      ${defaultFrameRow}
+      ${profileRows}
       <h3 class="store-h">Cosmetics</h3>
       ${cosRows}
       <h3 class="store-h">Coming at launch</h3>
@@ -2161,7 +2846,7 @@ function renderStore() {
       <div class="store-item"><div class="store-main"><span class="store-icon">⭐</span>
         <div><div class="store-name">CheckBall Premium</div><div class="small">US$4.99/mo or US$29.99/yr — or 3,000 BP for 30 days once accounts land. <a href="#/premium" style="text-decoration:underline">See what Premium includes</a>.</div></div></div>
         <div class="store-buy"><button type="button" class="btn" disabled>Coming at launch</button></div></div>
-      <h3 class="store-h">Achievements</h3>
+      <h3 class="store-h" id="achievementsSection">Achievements</h3>
       ${achRows}
     </div>`;
   $$("[data-perk]").forEach(wrap => {
@@ -2182,9 +2867,21 @@ function renderStore() {
     if (btn) btn.addEventListener("click", () => {
       const item = COSMETICS.find(c => c.id === wrap.dataset.cos);
       const cur = loadBP();
-      if (!item || cur.balance < item.price || cur.cosmetics.owned.includes(item.id) || !seasonalAvailable(item)) return;
+      if (!item || cur.balance < item.price || cur.cosmetics.owned.includes(item.id) || !cosmeticAvailable(item)) return;
       cur.balance -= item.price;
       cur.cosmetics.owned.push(item.id);
+      saveBP(cur);
+      renderBPPill();
+      renderStore();
+    });
+  });
+  $$("[data-claim]").forEach(wrap => {
+    const btn = wrap.querySelector("button");
+    if (btn) btn.addEventListener("click", () => {
+      const item = COSMETICS.find(c => c.id === wrap.dataset.claim);
+      const cur = loadBP();
+      if (!item || !item.premiumFree || !isPremium() || cur.cosmetics.owned.includes(item.id)) return;
+      cur.cosmetics.owned.push(item.id); // Premium claim: 0 BP, owned permanently
       saveBP(cur);
       renderBPPill();
       renderStore();
@@ -2206,6 +2903,13 @@ function renderStore() {
     applyCosmetics();
     renderStore();
   }));
+  /* Deep link from the Account popout: #/store?section=achievements
+     lands on the Achievements section and scrolls it into view (the
+     scroll call is guarded — jsdom doesn't implement scrollIntoView). */
+  if (params && params.get("section") === "achievements") {
+    const el = $("#achievementsSection");
+    if (el && typeof el.scrollIntoView === "function") el.scrollIntoView({ block: "start" });
+  }
 }
 
 function renderPremium() {
@@ -2277,10 +2981,55 @@ function renderAbout() {
   <p class="small"><b>Portraits</b> — Shot Chart portraits are official NBA media-day headshots, used only when verified to match the puzzle's season and team; if we can't verify the era, that puzzle ships without a face rather than with the wrong one. Faces in multiple-choice options are identity headshots (for current players, their current NBA headshot) — there the face may be from another season, but never another player.</p>
   <p class="small"><b>💡 Hints &amp; one attempt</b> — every puzzle is one attempt: finish it and it stays finished, leave mid-game and you resume where you left off. Hints are shared across all games — free players get 3 hints, refilled back to 3 every two weeks; Premium members get 3 fresh hints every day. Using a hint is noted on your result.</p>
   <p class="small"><b>🔁 Revives</b> — lose a game and you're offered a revive before the answer is revealed: watch an ad (simulated in this preview) to keep playing. Premium members get one free revive per game per day, no ad. What a revive grants depends on the game — extra guesses in Shot Chart Easy and Name That Game, one extra pick in Stat Twin and Runner-Up, a heart refill in Shot Chart Hard (where each revive also costs points: 10 for an ad revive, 5 for a Premium free one), one extra check in Trade Tree. Revives are noted on your result.</p>
-  <p class="small"><b>🪙 Ball Points (BP)</b> — finishing a puzzle earns BP: better play pays more, each game's streak multiplies its payout (Heat Check on the home page shows your current multipliers), and any run finished after a revive earns at half rate. Implausibly fast finishes earn the minimum — points reward playing, not replaying. BP is spent in the <a href="#/store" style="text-decoration:underline">Store</a> on hints, revives, streak freezes, archive passes and cosmetics. It never converts to money or anything with real-world value.</p>
+  <p class="small"><b>🪙 Ball Points (BP)</b> — finishing a puzzle earns BP: better play pays more, each game's streak multiplies its payout (the Heat Check dropdown in the header shows your current multipliers), and any run finished after a revive earns at half rate. Implausibly fast finishes earn the minimum — points reward playing, not replaying. BP is spent in the <a href="#/store" style="text-decoration:underline">Store</a> on hints, revives, streak freezes, archive passes and cosmetics. It never converts to money or anything with real-world value.</p>
   <div class="yt-box"><div><b>Watch NBAnalytics on YouTube</b><span>The NBA analytics channel behind CheckBall — new videos and Shorts every week.</span></div><a class="btn yt-btn" href="https://www.youtube.com/@NBAnalytics23" target="_blank" rel="noopener">▶ @NBAnalytics23</a></div>
   <p class="small">CheckBall is a fan project. Not affiliated with the NBA.</p></div>`;
 }
+
+/* Header popout wiring (Heat Check + Account): each button toggles
+   its own floating bubble (stopPropagation so the document handler
+   doesn't instantly re-close it); opening one closes the other;
+   clicks outside both wraps close both; Escape closes whichever is
+   open and returns focus to its button; clicking a link inside a
+   popout closes it (route() also closes both on navigation). Focus
+   stays on the button while open — a disclosure pattern, with the
+   popout's links reachable by Tab. The Account popout's Log out row
+   (signed-in stub branch only) clears the test seam and re-renders
+   the guest branch. */
+(function wireHeaderPopouts() {
+  const heatBtn = $("#heatBtn"), heatDD = $("#heatDropdown");
+  const acctBtn = $("#acctBtn"), acctDD = $("#acctDropdown");
+  if (heatBtn && heatDD) {
+    heatBtn.addEventListener("click", e => { e.stopPropagation(); setHeatOpen(!heatOpen); });
+    heatDD.addEventListener("click", e => { if (e.target.closest("a")) setHeatOpen(false); });
+  }
+  if (acctBtn && acctDD) {
+    acctBtn.addEventListener("click", e => { e.stopPropagation(); setAcctOpen(!acctOpen); });
+    acctDD.addEventListener("click", e => {
+      if (e.target.closest(".acct-logout")) {
+        /* stopPropagation: the re-render replaces the clicked button,
+           so by the time the event reached the document handler its
+           target would be detached and look like an outside click —
+           the popout must stay open on the guest branch. */
+        e.stopPropagation();
+        window.__cbSignedIn = false;
+        delete window.__cbProfile;
+        renderAcctDropdown();
+        return;
+      }
+      if (e.target.closest("a")) setAcctOpen(false);
+    });
+  }
+  document.addEventListener("click", e => {
+    if (heatOpen && !e.target.closest(".heat-wrap")) setHeatOpen(false);
+    if (acctOpen && !e.target.closest(".acct-wrap")) setAcctOpen(false);
+  });
+  document.addEventListener("keydown", e => {
+    if (e.key !== "Escape") return;
+    if (heatOpen) { setHeatOpen(false); if (heatBtn) heatBtn.focus(); }
+    else if (acctOpen) { setAcctOpen(false); if (acctBtn) acctBtn.focus(); }
+  });
+})();
 
 idbMirrorRestore();
 route();

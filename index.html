@@ -13,7 +13,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<link rel="stylesheet" href="style.css?v=20261230-10">
+<link rel="stylesheet" href="style.css?v=20261230-11">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🏀</text></svg>">
 </head>
 <body>
@@ -34,7 +34,14 @@
       <span class="header-stats">
         <span class="streak-pill bp-pill" id="bpPill" title="Ball Points — earn them by finishing puzzles, spend them in the Store."><span class="pill-icon" aria-hidden="true">🪙</span><span class="pill-label">BP:</span><b id="bpTotal">0</b></span>
         <span class="streak-pill hint-pill" id="hintPill" title="Hints left — free players get 3 hints, refilled every two weeks. Premium gets 3 fresh hints every day."><span class="pill-icon" aria-hidden="true">💡</span><span class="pill-label">Hints:</span><b id="hintTotal">3</b></span>
-        <span class="streak-pill streak-pill-fire" id="streakPill" title="Total current streak across daily games"><span class="pill-icon flame-ico" aria-hidden="true">🔥</span><span class="pill-label">Streak:</span><b id="streakTotal">0</b></span>
+        <span class="heat-wrap">
+          <button type="button" class="streak-pill streak-pill-fire heat-btn" id="heatBtn" aria-expanded="false" aria-haspopup="true" aria-controls="heatDropdown" title="Heat Check — your current streak and points multiplier in every game"><span class="pill-icon flame-ico" aria-hidden="true">🔥</span><span class="pill-label">Heat Check<span class="heat-suffix"> - Check Your Streaks</span></span></button>
+          <div class="heat-dropdown hidden" id="heatDropdown" aria-label="Heat Check — your streaks"></div>
+        </span>
+        <span class="acct-wrap">
+          <button type="button" class="streak-pill acct-btn" id="acctBtn" aria-expanded="false" aria-haspopup="true" aria-controls="acctDropdown" title="Account — your profile, stats and links"><span id="acctAvatarMini" aria-hidden="true"></span><span class="pill-label">Account</span></button>
+          <div class="acct-dropdown hidden" id="acctDropdown" aria-label="Account"></div>
+        </span>
       </span>
     </nav>
   </header>
@@ -53,8 +60,8 @@
 
 <div id="modal" class="modal hidden" role="dialog" aria-modal="true"></div>
 
-<script src="assets/portraits_embed.js?v=20261230-10"></script>
-<script src="assets/silhouettes_embed.js?v=20261230-10"></script>
-<script src="app.js?v=20261230-10"></script>
+<script src="assets/portraits_embed.js?v=20261230-11"></script>
+<script src="assets/silhouettes_embed.js?v=20261230-11"></script>
+<script src="app.js?v=20261230-11"></script>
 </body>
 </html>
