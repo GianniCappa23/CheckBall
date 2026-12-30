@@ -227,71 +227,46 @@ function blankHintText(answer) {
   return `Starts with ${initials} — ${words.length} word${words.length > 1 ? "s" : ""}, ${letters} letters.`;
 }
 
-/* ---------- shared autocomplete combobox ----------
-   HoopGrids-style guessing menu: type to filter, tap/click a row or use
-   ↑/↓ + Enter to pick. getItems(query) returns matches as
-   [{primary, secondary, value}]; onPick(item) decides what a pick means
-   (fill the input, submit a selection…). Used by Shot Chart's guess box
-   and Stat Twin hard mode's player search. */
-function attachCombobox(input, drop, getItems, onPick) {
-  const wrap = input.parentElement;
-  let items = [], active = -1, open = false, suppressFocus = false;
-  function close() {
-    open = false; active = -1;
-    drop.classList.add("hidden"); drop.innerHTML = "";
-    input.setAttribute("aria-expanded", "false");
+/* ---------- shared pop-up picker (HoopGrids-style) ----------
+   ONE component for every search/pick-from-a-list guess in the app:
+   Shot Chart Easy (player names), Shot Chart Hard (name box), Stat
+   Twin hard mode (player-seasons), Name That Game (candidate games)
+   and Trade Tree blanks. The list lives INSIDE the site modal — never
+   as a page dropdown. Items: [{value, primary, secondary, disabled}];
+   disabled items stay visible, dimmed, with Select disabled (used for
+   Name That Game's ruled-out candidates). Opening a picker never
+   spends a guess or touches saved state, and it refuses to open over
+   a pending revive prompt. Closes via X, backdrop tap or Escape. */
+function openPicker(opts) {
+  if (document.querySelector('[id$="RevivePrompt"]')) return;
+  showModal(`<div class="picker">
+    <div class="picker-head"><h3 style="margin:0">${esc(opts.title)}</h3>
+      <button type="button" class="picker-x" id="pickerClose" aria-label="Close">✕</button></div>
+    ${opts.search === false ? "" : `<input class="guess-input picker-search" id="pickerSearch" placeholder="${esc(opts.placeholder || "Search…")}" autocomplete="off">`}
+    <div class="picker-list" id="pickerList"></div></div>`);
+  const listEl = $("#pickerList"), searchEl = $("#pickerSearch");
+  function draw() {
+    const q = searchEl ? searchEl.value.trim().toLowerCase() : "";
+    const matched = opts.items.filter(it => !q || it.primary.toLowerCase().includes(q) || String(it.secondary || "").toLowerCase().includes(q));
+    const items = matched.slice(0, 200);
+    const truncNote = matched.length > items.length ? `<div class="combo-empty">Showing the first ${items.length} of ${matched.length} matches — keep typing to narrow it down.</div>` : "";
+    listEl.innerHTML = items.length ? truncNote + items.map(it => `<div class="picker-row ${it.disabled ? "ruled-out" : ""}">
+      <span class="picker-main"><span class="picker-name">${esc(it.primary)}</span>${it.secondary ? `<span class="picker-sub">${esc(it.secondary)}</span>` : ""}</span>
+      <button type="button" class="btn picker-select" data-v="${esc(String(it.value))}" ${it.disabled ? "disabled" : ""}>Select</button></div>`).join("")
+      : `<div class="combo-empty">${q ? `No matches for &ldquo;${esc(q)}&rdquo; — check the spelling, or try just a surname.` : "Type to search."}</div>`;
+    $$(".picker-select", listEl).forEach(btn => btn.addEventListener("click", () => {
+      const it = opts.items.find(x => String(x.value) === btn.dataset.v);
+      hideModal();
+      if (it) opts.onPick(it);
+    }));
   }
-  function render() {
-    const q = input.value.trim();
-    if (!q) return close();
-    items = getItems(q);
-    open = true;
-    drop.classList.remove("hidden");
-    input.setAttribute("aria-expanded", "true");
-    if (!items.length) {
-      active = -1;
-      drop.innerHTML = `<div class="combo-empty">No players match &ldquo;${esc(q)}&rdquo; — check the spelling, or try just a surname.</div>`;
-      return;
-    }
-    drop.innerHTML = items.map((it, i) => `<button type="button" class="combo-item${i === active ? " active" : ""}" data-i="${i}" role="option" aria-selected="${i === active}">
-      <span class="combo-name">${esc(it.primary)}</span>${it.secondary ? `<span class="combo-sub">${esc(it.secondary)}</span>` : ""}</button>`).join("");
-    $$(".combo-item", drop).forEach(b => b.addEventListener("click", () => pick(Number(b.dataset.i))));
-  }
-  function pick(i) {
-    const it = items[i];
-    if (!it) return;
-    close();
-    suppressFocus = true; // the focus() below must not re-open the menu
-    onPick(it);
-    input.focus();
-  }
-  input.addEventListener("input", () => { active = -1; render(); });
-  input.addEventListener("focus", () => {
-    if (suppressFocus) { suppressFocus = false; return; }
-    if (input.value.trim()) render();
-  });
-  input.addEventListener("keydown", e => {
-    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-      if (!open) render();
-      if (!open || !items.length) return;
-      e.preventDefault();
-      active = e.key === "ArrowDown" ? (active + 1) % items.length : (active - 1 + items.length) % items.length;
-      render();
-      const el = drop.querySelector(".combo-item.active");
-      if (el && el.scrollIntoView) el.scrollIntoView({ block: "nearest" });
-    } else if (e.key === "Enter") {
-      if (open && active >= 0) { e.preventDefault(); pick(active); }
-    } else if (e.key === "Escape") {
-      close();
-    }
-  });
-  const onDocClick = e => {
-    if (!input.isConnected) { document.removeEventListener("click", onDocClick); return; }
-    if (open && wrap && !wrap.contains(e.target)) close();
-  };
-  document.addEventListener("click", onDocClick);
-  return { close };
+  draw();
+  if (searchEl) { searchEl.addEventListener("input", draw); searchEl.focus(); }
+  $("#pickerClose").addEventListener("click", hideModal);
 }
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape") { const m = $("#modal"); if (m && !m.classList.contains("hidden")) hideModal(); }
+});
 
 /* ---------- modal / share ---------- */
 function showModal(html) { const m = $("#modal"); m.innerHTML = `<div class="modal-card">${html}</div>`; m.classList.remove("hidden"); }
@@ -451,15 +426,16 @@ async function gameShotChart(date, archive) {
      name) with no season/team/position labels — naming the player is the
      whole question. */
   const uniqueNames = [...new Set(poolRows.map(r => r.name))];
-  function scItems(q) {
-    const ql = q.toLowerCase();
-    const wordStart = n => n.toLowerCase().split(/\s+/).some(w => w.startsWith(ql)) ? 0 : 1;
-    return uniqueNames
-      .filter(n => n.toLowerCase().includes(ql))
-      .sort((a, b) => wordStart(a) - wordStart(b) || a.localeCompare(b))
-      .slice(0, 12)
-      .map(n => ({ primary: n, secondary: null, value: n }));
-  }
+  /* Position for the Easy ladder's Team & Position layer: baked into
+     every shots.json puzzle as `pos` (pool-sourced + hand-audited fills,
+     62/62 — see BUILD_LOG). Safety net only: fall back to an exact
+     player+season match in the twin pool (diacritic-folded key — pool
+     names carry accents where shots.json is ASCII), then team only. */
+  const normName = s => String(s).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z ]/g, "").trim();
+  const posByPlayerSeason = {};
+  poolRows.forEach(r => { posByPlayerSeason[normName(r.name) + "|" + r.season] = r.pos; });
+  const pzPos = pz.pos || posByPlayerSeason[normName(pz.player) + "|" + pz.season] || null;
+  const nameItems = uniqueNames.slice().sort((a, b) => a.localeCompare(b)).map(n => ({ primary: n, secondary: null, value: n }));
   if (scMode === "hard") return renderShotChartHard(date, archive, data, pz, uniqueNames);
   let guesses = [], wrong = 0, bonus = 0, finished = false, won = false, hintsUsed = 0, legacySummary = null;
   let revivesUsed = 0, revivePending = false, adPhase = null;
@@ -480,11 +456,20 @@ async function gameShotChart(date, archive) {
   function hintsHTML() {
     const rows = [];
     const u = unlocked();
-    const seasonRow = `<div class="hint-row ${u >= 1 || finished ? "" : "locked"}"><span class="hint-k">Season</span><span>${u >= 1 || finished ? esc(pz.season) + " · " + esc(pz.team) : "Locked — miss a guess to reveal"}</span></div>`;
+    /* Easy ladder (owner, 30 Dec 2026): the SEASON is free base info —
+       revealed from the start and NOT a hint level (a first-guess solve
+       is still hint level 0). The stored unlock count (wrong + bonus)
+       keeps its number; what each level reveals shifted by the free
+       layer: 1 = Team & Position, 2 = Stat Line, 3 = Accolades,
+       4 = Silhouette. So a pre-change save at level 1 (which used to
+       mean "season revealed") now shows season + team/position, and
+       levels 2–4 reveal exactly what they revealed before. */
+    const seasonRow = `<div class="hint-row"><span class="hint-k">Season</span><span>${esc(pz.season)}</span></div>`;
+    const teamPosRow = `<div class="hint-row ${u >= 1 || finished ? "" : "locked"}"><span class="hint-k">Team &amp; Position</span><span>${u >= 1 || finished ? esc(pz.team) + (pzPos ? " · " + esc(pzPos) : "") : "Locked — miss a guess to reveal"}</span></div>`;
     const st = pz.stats || {};
     const statLine = st.PTS ? `${st.PTS} PTS · ${st.TRB} REB · ${st.AST} AST · ${st["FG%"]} FG% · ${st["3P%"]} 3P% · ${st.MP} MPG` : "—";
     const statsRow = `<div class="hint-row ${u >= 2 || finished ? "" : "locked"}"><span class="hint-k">Stat line</span><span>${u >= 2 || finished ? esc(statLine) : "Locked"}</span></div>`;
-    const accRow = `<div class="hint-row ${u >= 3 || finished ? "" : "locked"}"><span class="hint-k">That year</span><span>${u >= 3 || finished ? esc(pz.accolades.join(" · ")) : "Locked"}</span></div>`;
+    const accRow = `<div class="hint-row ${u >= 3 || finished ? "" : "locked"}"><span class="hint-k">Accolades</span><span>${u >= 3 || finished ? esc(pz.accolades.join(" · ")) : "Locked"}</span></div>`;
     let sil;
     if (!(u >= 4 || finished)) {
       sil = "Locked";
@@ -496,7 +481,7 @@ async function gameShotChart(date, archive) {
       sil = `No era portrait on file — bonus hint: he did this for the ${esc(pz.team)}.`;
     }
     const silRow = `<div class="hint-row ${u >= 4 || finished ? "" : "locked"}"><span class="hint-k">Silhouette</span><span>${sil}</span></div>`;
-    rows.push(seasonRow, statsRow, accRow, silRow);
+    rows.push(seasonRow, teamPosRow, statsRow, accRow, silRow);
     return rows.join("");
   }
   function resultHTML() {
@@ -517,24 +502,51 @@ async function gameShotChart(date, archive) {
     if (legacySummary) return legacySummary;
     return `${won ? `🎯 Got it in ${guesses.length}/${maxGuesses()} — hint level ${unlocked()}` : `🚫 No good today — hint level ${unlocked()} reached`} — ${"🟧".repeat(Math.max(0, maxGuesses() - guesses.length))}${"⬛".repeat(guesses.length)}${hintsLine(hintsUsed)}${revivedLine(revivesUsed)}`;
   }
+  /* Winning popup (Easy only): fires on the solve action only — never
+     when reopening an already-finished puzzle. Big colour portrait for
+     the puzzle (initials avatar if it has none — never a wrong image),
+     name, season, team, the season stat line, and the result line. */
+  function showWinPopup() {
+    const st = pz.stats || {};
+    const statLine = st.PTS ? `${st.PTS} PTS · ${st.TRB} REB · ${st.AST} AST · ${st.STL} STL · ${st.BLK} BLK · ${st["FG%"]} FG% · ${st["3P%"]} 3P% · ${st.MP} MPG` : "—";
+    const big = pz.portrait
+      ? `<img class="win-photo" src="${esc(psrc(pz.portrait))}" alt="${esc(pz.player)}">`
+      : `<span class="avatar win-avatar">${esc(initials(pz.player))}</span>`;
+    showModal(`<div class="win-pop">
+      ${big}
+      <h3 class="win-name">${esc(pz.player)}</h3>
+      <p class="win-meta">${esc(pz.season)} · ${esc(pz.team)}</p>
+      <p class="win-stats">${esc(statLine)}</p>
+      <p class="win-line">🎯 Got it in ${guesses.length}/${maxGuesses()} — hint level ${unlocked()}</p>
+      <div class="row-flex center" style="justify-content:center">
+        <button class="btn" id="scWinShare">Share result</button>
+        <button class="btn ghost" id="scWinClose">Close</button>
+      </div></div>`);
+    const sh = $("#scWinShare");
+    if (sh) sh.addEventListener("click", () => showModal(`<h3 style="margin-top:0">Share</h3>` + shareBlock("Shot Chart", date, shareText())));
+    const cl = $("#scWinClose");
+    if (cl) cl.addEventListener("click", hideModal);
+  }
   function render(msg, msgCls) {
+    /* Easy layout (owner, 30 Dec 2026): chart, guess dots, guess form
+       (+ feedback), THEN the hint-layer stack, then the hint wallet bar. */
     view.innerHTML = gameShell(g, date, archive, `
       ${scModeTabsHTML()}
       <div class="court-wrap">${courtSVG(pz.shots, finished)}</div>
       ${guessDots(guesses.length, maxGuesses(), won)}
+      ${finished ? `
       <div class="hint-stack">${hintsHTML()}</div>
-      ${finished ? resultHTML() : revivePending ? `
+      ${resultHTML()}` : revivePending ? `
       ${revivePromptHTML("sc", "shotchart", date, adPhase, "Revive and get <b>2 extra guesses</b> at this chart. The answer stays hidden unless you give up.")}
-      <p class="feedback ${msgCls || ""}">${esc(msg || "")}</p>` : `
+      <p class="feedback ${msgCls || ""}">${esc(msg || "")}</p>
+      <div class="hint-stack">${hintsHTML()}</div>` : `
       <form class="guess-form" id="scForm">
-        <div class="combo">
-          <input class="guess-input" id="scGuess" placeholder="Whose season is this?" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="scDrop" aria-autocomplete="list">
-          <div class="combo-drop hidden" id="scDrop" role="listbox"></div>
-        </div>
+        <input class="guess-input picker-bar" id="scGuess" placeholder="Whose season is this? Tap to pick a player…" autocomplete="off" readonly>
         <button class="btn" type="submit">Guess (${guesses.length}/${maxGuesses()})</button>
       </form>
-      ${hintBarHTML("scHint", "💡 Use hint — unlock the next layer", unlocked() >= 4 ? "Every hint layer is already unlocked." : "")}
-      <p class="feedback ${msgCls || ""}">${esc(msg || "")}</p>`}
+      <p class="feedback ${msgCls || ""}">${esc(msg || "")}</p>
+      <div class="hint-stack">${hintsHTML()}</div>
+      ${hintBarHTML("scHint", "💡 Use hint — unlock the next layer", unlocked() >= 4 ? "Every hint layer is already unlocked." : "")}`}
     `);
     wireScModeTabs(date, archive);
     if (revivePending && !finished) wireRevivePrompt("sc", "shotchart", date,
@@ -552,16 +564,17 @@ async function gameShotChart(date, archive) {
     const sh = $("#scShare");
     if (sh) sh.addEventListener("click", () => showModal(`<h3 style="margin-top:0">Share</h3>` + shareBlock("Shot Chart", date, shareText())));
     const inp = $("#scGuess");
-    if (inp) {
-      attachCombobox(inp, $("#scDrop"), scItems, it => { inp.value = it.value; });
-      inp.focus();
-    }
+    if (inp) inp.addEventListener("click", () => openPicker({
+      title: "Pick a player", placeholder: "Search players…", items: nameItems,
+      onPick: it => { inp.value = it.value; },
+    }));
   }
   function finish(didWin) {
     finished = true; won = didWin;
     if (!archive) recordResult("shotchart", date, didWin, `Shot Chart: ${didWin ? "solved in " + guesses.length + "/6" : "missed"} (${pz.player}, ${pz.season})`);
     save();
     render();
+    if (didWin) showWinPopup();
   }
   function submitGuess() {
     const v = ($("#scGuess").value || "").trim();
@@ -667,15 +680,6 @@ function renderShotChartHard(date, archive, data, easyPz, uniqueNames) {
     return parts.join(", ");
   }
   function totalScore() { return Math.max(0, rawScore() - reviveDeduction()); }
-  function hardItems(q) {
-    const ql = q.toLowerCase();
-    const wordStart = n => n.toLowerCase().split(/\s+/).some(w => w.startsWith(ql)) ? 0 : 1;
-    return uniqueNames
-      .filter(n => n.toLowerCase().includes(ql))
-      .sort((a, b) => wordStart(a) - wordStart(b) || a.localeCompare(b))
-      .slice(0, 12)
-      .map(n => ({ primary: n, secondary: null, value: n }));
-  }
   function heartsHTML(animIdx) {
     let s = "";
     for (let i = 0; i < 8; i++) {
@@ -695,8 +699,7 @@ function renderShotChartHard(date, archive, data, easyPz, uniqueNames) {
   function boxesHTML() {
     const nameInner = locked.name
       ? `<p class="hard-locked-val">${esc(pz.player)}</p>`
-      : `<div class="combo"><input class="guess-input" id="scHardName" placeholder="Player name" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="scHardDrop" aria-autocomplete="list" value="${esc(selName)}">
-         <div class="combo-drop hidden" id="scHardDrop" role="listbox"></div></div>`;
+      : `<input class="guess-input picker-bar" id="scHardName" placeholder="Player name — tap to pick…" autocomplete="off" readonly value="${esc(selName)}">`;
     const statInner = locked.stat
       ? `<p class="hard-locked-val">${trueLine.PTS} PTS · ${trueLine.TRB} REB · ${trueLine.AST} AST</p>`
       : `<div class="options-grid">${statOptions.map(l => `<button type="button" class="option-btn sc-stat-opt ${selStat === lineKey(l) ? "selected" : ""}" data-line="${lineKey(l)}"><span class="opt-name">${l.PTS} PTS · ${l.TRB} REB · ${l.AST} AST</span></button>`).join("")}</div>`;
@@ -754,11 +757,10 @@ function renderShotChartHard(date, archive, data, easyPz, uniqueNames) {
     if (sh) sh.addEventListener("click", () => showModal(`<h3 style="margin-top:0">Share</h3>` + shareBlock("Shot Chart — Hard", date, shareText())));
     if (finished) return;
     const nameInp = $("#scHardName");
-    if (nameInp) {
-      attachCombobox(nameInp, $("#scHardDrop"), hardItems, it => { nameInp.value = it.value; selName = it.value; save(); });
-      nameInp.addEventListener("input", () => { selName = nameInp.value; });
-      nameInp.addEventListener("change", () => { selName = nameInp.value; save(); });
-    }
+    if (nameInp) nameInp.addEventListener("click", () => openPicker({
+      title: "Pick a player", placeholder: "Search players…", items: uniqueNames.map(n => ({ primary: n, secondary: null, value: n })),
+      onPick: it => { selName = it.value; save(); render(msg, msgCls); },
+    }));
     $$(".sc-stat-opt").forEach(b => b.addEventListener("click", () => { selStat = b.dataset.line; save(); render(msg, msgCls); }));
     $$(".sc-era-opt").forEach(b => b.addEventListener("click", () => { selEra = b.dataset.era; save(); render(msg, msgCls); }));
     const yr = $("#scHardYear");
@@ -827,7 +829,7 @@ async function gameTwin(date, archive) {
   const players = (await loadData("twin_players")).players.map(p => Array.isArray(p) ? {
     name: p[0], season: p[1], team: p[2], pos: p[3],
     vec: p[4].split(",").map(x => Number(x) / 100),
-    stats: { PTS: p[5][0], TRB: p[5][1], AST: p[5][2], STL: p[5][3], BLK: p[5][4], "FG%": p[5][5] },
+    stats: { PTS: p[5][0], TRB: p[5][1], AST: p[5][2], STL: p[5][3], BLK: p[5][4], "FG%": p[5][5], "3P%": p[5][6], "FT%": p[5][7], "eFG%": p[5][8], MP: p[5][9] },
     portrait: p[6] || undefined } : p);
   const rotation = dayNumber(date) % 2 === 0 ? "era" : "current";
   const bank = twins[rotation] && twins[rotation].length ? twins[rotation] : twins.era;
@@ -881,16 +883,16 @@ async function gameTwin(date, archive) {
      never shows while a revive prompt is pending). Category closeness is
      computed from the model's own percentile vectors (vec order = PTS,
      TRB, AST, STL, BLK, FG%, 3P%, FT%, eFG%, MP — the build's MEASURES).
-     Raw per-game values ship in the data for only 6 of the 10 measures;
-     the other 4 (3P%, FT%, eFG%, MP) exist only as percentile ranks, so
-     their raw cells show "—" and the note under the table says so. */
+     Raw per-game values ship for all 10 measures (twin_players stat
+     arrays were extended from the same BR per-game tables the pool was
+     built from — see BUILD_LOG), so every cell shows a real value. */
   const MEASURES10 = ["PTS", "TRB", "AST", "STL", "BLK", "FG%", "3P%", "FT%", "eFG%", "MP"];
   function breakdownHTML() {
     const gaps = anchor.vec.map((v, i) => Math.abs(v - twin.vec[i]));
     const order = gaps.map((g2, i) => i).sort((a, b) => gaps[a] - gaps[b]);
     const closest = new Set(order.slice(0, 3));
     const biggest = order[order.length - 1];
-    const rawOf = (p, m) => (m === "FG%" ? p.stats["FG%"] : (m in p.stats ? p.stats[m] : null));
+    const rawOf = (p, m) => (m in p.stats ? p.stats[m] : null);
     const rows = MEASURES10.map((m, i) => {
       const ra = rawOf(anchor, m), rb = rawOf(twin, m);
       const close = Math.round((1 - gaps[i]) * 100);
@@ -915,7 +917,7 @@ async function gameTwin(date, archive) {
       <p class="small">The model's closest match for ${esc(anchor.name)} — <b>${pz.trueSim.toFixed(1)}%</b> similarity across 10 categories, each percentile-ranked against its own season's league.</p>
       <div class="row-flex" style="align-items:stretch">${playerCard(anchor, "Anchor")}${playerCard(twin, "The twin")}</div>
       <table class="stat-table"><thead><tr><th>Category</th><th>${esc(anchor.name.split(" ").slice(-1)[0])}</th><th>${esc(twin.name.split(" ").slice(-1)[0])}</th><th>Closeness</th><th></th></tr></thead><tbody>${rows}</tbody></table>
-      <p class="small">⭐ = 3 closest categories. Closeness bars come from the model's percentile vectors. Raw values are shown where the data stores them — 3P%, FT%, eFG% and MP ship as percentile ranks only, so their raw cells are blank.</p>
+      <p class="small">⭐ = 3 closest categories. The values are each player's real per-game season stats (Basketball-Reference); the closeness bars come from the model's percentile vectors, which rank each stat against that season's league.</p>
       ${extra}</div>`;
   }
   function render() {
@@ -959,10 +961,7 @@ async function gameTwin(date, archive) {
         ${hardHints >= 2 ? `<div class="hint-row" style="margin-bottom:8px"><span class="hint-k">Hint</span><span>The twin is a <b>${esc(twin.pos)}</b>.</span></div>` : ""}
         ${hintBarHTML("twHint", hardHints === 0 ? "💡 Use hint — reveal the twin's team" : "💡 Use hint — reveal the twin's position",
           hardHints >= 2 ? "Both hard-mode hints are revealed." : "")}
-        <div class="combo">
-          <input class="guess-input" id="twSearch" placeholder="Search any player-season in the dataset…" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="twDrop" aria-autocomplete="list">
-          <div class="combo-drop hidden" id="twDrop" role="listbox"></div>
-        </div>
+        <input class="guess-input picker-bar" id="twSearch" placeholder="Search any player-season in the dataset — tap to pick…" autocomplete="off" readonly>
         <p class="small mt">Pick any player-season. You're scored on how close your pick's similarity is to the true twin's.</p>`;
     }
     view.innerHTML = gameShell(g, date, archive, body);
@@ -1021,13 +1020,11 @@ async function gameTwin(date, archive) {
         save();
         render();
       }
-      attachCombobox(search, $("#twDrop"), q => {
-        const ql = q.toLowerCase();
-        return players.map((p, i) => ({ p, i }))
-          .filter(x => x.p.name.toLowerCase().includes(ql))
-          .slice(0, 40)
-          .map(x => ({ primary: x.p.name, secondary: `${x.p.season} · ${x.p.team}`, value: x.i }));
-      }, it => pickHard(it.value));
+      if (search) search.addEventListener("click", () => openPicker({
+        title: "Pick a player-season", placeholder: "Search any player-season in the dataset…",
+        items: players.map((pp, i) => ({ primary: pp.name, secondary: `${pp.season} · ${pp.team} · ${pp.pos}`, value: i })),
+        onPick: it => pickHard(it.value),
+      }));
     }
   }
   render();
@@ -1044,13 +1041,30 @@ function chartSVG(series, isWP) {
   const Y = v => H - PAD - ((v - minV) / (maxV - minV)) * (H - 2 * PAD);
   const path = series.map((p, i) => `${i ? "L" : "M"}${X(p[0]).toFixed(1)},${Y(p[1]).toFixed(1)}`).join(" ");
   const zero = isWP ? Y(50) : Y(0);
-  const qLines = [0.25, 0.5, 0.75].map(f => {
-    const x = X(maxT * f);
-    return `<line x1="${x}" y1="${PAD}" x2="${x}" y2="${H - PAD}" stroke="#242d3f" stroke-width="1"/><text x="${x + 4}" y="${H - 12}" fill="#5d6879" font-size="11">Q${Math.round(f * 4)}</text>`;
+  /* Lead scale markers: ±10/±20 gridlines with labels on the margin
+     view (25/50/75 on the WP view); the zero/50 line is emphasised. */
+  let grid = "";
+  if (isWP) {
+    grid = [25, 75].map(v => `<line x1="${PAD}" y1="${Y(v)}" x2="${W - PAD}" y2="${Y(v)}" stroke="#1c2534" stroke-width="1"/><text x="${W - PAD - 26}" y="${Y(v) - 4}" fill="#5d6879" font-size="11">${v}%</text>`).join("");
+  } else {
+    grid = [10, 20, 30].filter(v => v < maxV).map(v => [v, -v].map(sv =>
+      `<line x1="${PAD}" y1="${Y(sv)}" x2="${W - PAD}" y2="${Y(sv)}" stroke="#1c2534" stroke-width="1"/><text x="${PAD + 3}" y="${Y(sv) - 4}" fill="#5d6879" font-size="11">${sv > 0 ? "+" + sv : sv}</text>`).join("")).join("");
+  }
+  /* Quarter markers at real clock boundaries (720s quarters, 300s OT
+     periods) — not fractions of the game, so OT games label correctly. */
+  const segs = [];
+  for (let i = 0; i < 4; i++) segs.push([i * 720, (i + 1) * 720, "Q" + (i + 1)]);
+  let otN = 1, otStart = 2880;
+  while (otStart < maxT) { segs.push([otStart, otStart + 300, otN === 1 ? "OT" : otN + "OT"]); otStart += 300; otN++; }
+  const qLines = segs.map(([a, b, label]) => {
+    const line = b < maxT ? `<line x1="${X(b)}" y1="${PAD}" x2="${X(b)}" y2="${H - PAD}" stroke="#242d3f" stroke-width="1"/>` : "";
+    const cx = X(Math.min((a + b) / 2, maxT));
+    return `${line}<text x="${cx}" y="${H - 12}" fill="#5d6879" font-size="11" text-anchor="middle">${label}</text>`;
   }).join("");
   return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Game flow chart">
+    ${grid}
     ${qLines}
-    <line x1="${PAD}" y1="${zero}" x2="${W - PAD}" y2="${zero}" stroke="#39445a" stroke-width="1.5"/>
+    <line x1="${PAD}" y1="${zero}" x2="${W - PAD}" y2="${zero}" stroke="#9aa5b5" stroke-width="2"/>
     <path d="${path}" fill="none" stroke="#ff6b35" stroke-width="2.4"/>
     <text x="${PAD + 2}" y="${PAD + 12}" fill="#9aa5b5" font-size="12">${isWP ? "Home win probability %" : "Home team lead (points)"}</text>
   </svg>`;
@@ -1061,18 +1075,21 @@ async function gameThatGame(date, archive) {
   const data = await loadData("games");
   const pz = puzzleForDate(data.games, date);
   const MAX = 5;
-  let guesses = [], finished = false, won = false, showWP = false, facts = 0, hintsUsed = 0, legacySummary = null;
+  /* Win probability is the DEFAULT chart view (owner, 30 Dec 2026);
+     the toggle still offers the margin curve. */
+  let guesses = [], feedbacks = [], finished = false, won = false, showWP = true, facts = 0, hintsUsed = 0, legacySummary = null;
   let revivesUsed = 0, revivePending = false, adPhase = null;
   const play = getPlay("thatgame", date);
   if (play) {
-    guesses = play.guesses || []; finished = !!play.finished; won = !!play.won;
+    guesses = play.guesses || []; feedbacks = play.feedbacks || [];
+    finished = !!play.finished; won = !!play.won;
     facts = play.facts || 0; hintsUsed = play.hintsUsed || 0;
     revivesUsed = play.revivesUsed || 0; revivePending = !!play.revivePending;
   } else {
     const prior = legacyResult("thatgame", date);
     if (prior) { finished = true; won = prior.won; legacySummary = prior.summary; guesses = won ? [pz.id] : Array(MAX).fill("·"); }
   }
-  function save() { setPlay("thatgame", date, { guesses, finished, won, facts, hintsUsed, revivesUsed, revivePending }); }
+  function save() { setPlay("thatgame", date, { guesses, feedbacks, finished, won, facts, hintsUsed, revivesUsed, revivePending }); }
   /* Revive: +1 extra guess per revive, max 2 revives. */
   function maxGuesses() { return MAX + revivesUsed; }
   const winTeam = pz.finalHome > pz.finalAway ? pz.home : pz.away;
@@ -1081,15 +1098,97 @@ async function gameThatGame(date, archive) {
     `The winner: <b>${esc(winTeam)}</b> took this game.`,
     `The other team on the floor: <b>${esc(loseTeam)}</b>.`,
   ];
+  /* "Easier package" (owner, 30 Dec 2026): Stage and Era are FREE
+     starting clues — revealed before any guess and never counted as
+     unlocks. The miss-ladder keeps Final margin / Top scorer / The year
+     at levels 1–3 (unchanged, so saved in-progress games — whose unlock
+     count is just their guess count — map 1:1), and the old level-4
+     Stage slot is replaced by the WINNING TEAM'S CONFERENCE, a fact the
+     data fully determines (winner + this static team→conference map). */
+  const TEAM_CONF = { BOS: "Eastern", CHI: "Eastern", CLE: "Eastern", DET: "Eastern", MIA: "Eastern", MIL: "Eastern", PHI: "Eastern", TOR: "Eastern",
+    DAL: "Western", DEN: "Western", GSW: "Western", HOU: "Western", LAL: "Western", MIN: "Western", OKC: "Western", PHX: "Western", POR: "Western", SAC: "Western", SAS: "Western", UTA: "Western" };
+  const confOf = t => TEAM_CONF[t] || null;
+  const eraOfYear = y => Math.floor(y / 10) * 10 + "s";
+  const winnerOf = x => x.finalHome > x.finalAway ? x.home : x.away;
+  const loserOf = x => x.finalHome > x.finalAway ? x.away : x.home;
+  function freeCluesHTML() {
+    return `<div class="hint-row"><span class="hint-k">Stage</span><span>${esc(pz.round)} — free from the start</span></div>
+      <div class="hint-row"><span class="hint-k">Era</span><span>${esc(eraOfYear(pz.year))} — free from the start</span></div>`;
+  }
+  /* "Shape of the game" stats, computed from the stored margin curve
+     (home-lead series, ~104 sampled points): biggest lead = max |lead|;
+     lead changes = sign flips of the lead, ignoring tied stretches;
+     overtime from the curve's final clock (>2880s regulation). Because
+     the curve is downsampled, a blink-and-miss-it lead flip inside one
+     sample gap can be missed — the count is honest to the stored curve. */
+  const curveStats = (() => {
+    const c = pz.margin;
+    const biggest = Math.max(...c.map(p => Math.abs(p[1])));
+    let changes = 0, lastSign = 0;
+    for (const [, v] of c) { const s = Math.sign(v); if (s !== 0) { if (lastSign !== 0 && s !== lastSign) changes++; lastSign = s; } }
+    const maxT = c[c.length - 1][0];
+    const ot = maxT > 2880 ? Math.round((maxT - 2880) / 300) : 0;
+    const fm = Math.abs(pz.finalHome - pz.finalAway);
+    const band = fm <= 5 ? "Squeaker" : fm <= 10 ? "Close" : "Comfortable";
+    return { biggest, changes, ot, fm, band };
+  })();
+  function shapeHTML() {
+    const otTxt = curveStats.ot === 0 ? "No OT" : curveStats.ot === 1 ? "OT" : curveStats.ot + "OT";
+    return `<div class="shape-grid" id="tgShape">
+      <div class="shape-stat"><span class="shape-v">${curveStats.biggest} pts</span><span class="shape-k">Biggest lead</span></div>
+      <div class="shape-stat"><span class="shape-v">${curveStats.changes}</span><span class="shape-k">Lead changes</span></div>
+      <div class="shape-stat"><span class="shape-v">${otTxt}</span><span class="shape-k">Overtime</span></div>
+      <div class="shape-stat"><span class="shape-v">${curveStats.fm} pts · ${curveStats.band}</span><span class="shape-k">Final margin</span></div>
+    </div>`;
+  }
   function cluesHTML() {
     const u = guesses.length;
     const rows = [
       ["Final margin", u >= 1 || finished ? `Decided by ${Math.abs(pz.finalHome - pz.finalAway)} points (${pz.finalAway}–${pz.finalHome}, away–home).` : null],
       ["Top scorer", u >= 2 || finished ? (pz.topScorer ? `${pz.topScorer.name} — ${pz.topScorer.points} points.` : "Not available for this one.") : null],
       ["The year", u >= 3 || finished ? `${pz.year}.` : null],
-      ["The stage", u >= 4 || finished ? `${pz.round}${pz.gameNo ? ` — Game ${pz.gameNo}` : ""}.` : null],
+      ["Winner's conference", u >= 4 || finished ? `The winner came from the ${confOf(winTeam)} Conference.` : null],
     ];
     return rows.map(([k, v]) => `<div class="hint-row ${v ? "" : "locked"}"><span class="hint-k">${k}</span><span>${v ? esc(v) : "Locked — miss a guess to reveal"}</span></div>`).join("");
+  }
+  /* Close-guess feedback (Poeltl-style), generated purely from the
+     picked game's stored fields vs the answer's. */
+  function pickFeedback(picked) {
+    const sameTeams = (picked.home === pz.home && picked.away === pz.away) || (picked.home === pz.away && picked.away === pz.home);
+    const sameStage = picked.round === pz.round, sameYear = picked.year === pz.year, sameEra = eraOfYear(picked.year) === eraOfYear(pz.year);
+    if (sameTeams && sameStage && sameYear) return "Right teams, right series — wrong game.";
+    if (sameTeams) return "Right teams, wrong game.";
+    if (sameStage && sameYear) return "Same stage, same year — different teams.";
+    if (sameStage) return "Same stage, wrong year.";
+    if (winnerOf(picked) === winTeam && sameEra) return "Same era, right winner — different teams.";
+    if (winnerOf(picked) === winTeam) return "Right winner, different game.";
+    if (sameEra) return "Same era, different teams.";
+    return "Different era, different teams.";
+  }
+  /* Smart candidate list: a candidate is ruled out only by facts the
+     player has actually been shown (free stage/era, unlocked ladder
+     facts, spent wallet facts) — and never the correct game. */
+  function ruledOut(x) {
+    if (x.id === pz.id) return false;
+    if (x.round !== pz.round) return true;
+    if (eraOfYear(x.year) !== eraOfYear(pz.year)) return true;
+    const u = guesses.length;
+    if (u >= 1 && Math.abs(x.finalHome - x.finalAway) !== curveStats.fm) return true;
+    if (u >= 2 && pz.topScorer && x.topScorer && x.topScorer.name !== pz.topScorer.name) return true;
+    if (u >= 3 && x.year !== pz.year) return true;
+    if (u >= 4 && confOf(winnerOf(x)) !== confOf(winTeam)) return true;
+    if (facts >= 1 && winnerOf(x) !== winTeam) return true;
+    if (facts >= 2 && loserOf(x) !== loseTeam) return true;
+    return false;
+  }
+  function historyHTML() {
+    if (!feedbacks.length) return "";
+    const items = guesses.map((gid, i) => {
+      const pg = data.games.find(x => x.id === gid);
+      if (!pg || !feedbacks[i]) return "";
+      return `<div class="hint-row"><span class="hint-k">Guess ${i + 1}</span><span>${esc(pg.shortLabel)} — ${esc(feedbacks[i])}</span></div>`;
+    }).join("");
+    return items ? `<div class="hint-stack">${items}</div>` : "";
   }
   function shareText() {
     if (legacySummary) return legacySummary;
@@ -1102,6 +1201,12 @@ async function gameThatGame(date, archive) {
         <button class="btn ghost" id="tgToggle">${showWP ? "Show margin curve" : "Show win probability"}</button>
         <span class="small">Two anonymous teams. One unforgettable night.</span></div>
       ${guessDots(guesses.length, maxGuesses(), won)}
+      ${!finished && !revivePending ? `
+      <button type="button" class="guess-input picker-bar" id="tgPick" style="width:100%;text-align:left">🔍 Search the candidate games…</button>
+      <p class="feedback ${cls || ""}">${esc(msg || "")}</p>
+      ${historyHTML()}` : ""}
+      ${shapeHTML()}
+      <div class="hint-stack" id="tgFree">${freeCluesHTML()}</div>
       <div class="hint-stack">${cluesHTML()}</div>
       ${facts ? `<div class="hint-stack">${Array.from({ length: facts }, (_, i) => `<div class="hint-row"><span class="hint-k">Hint</span><span>${FACTS[i]}</span></div>`).join("")}</div>` : ""}
       ${finished ? `
@@ -1114,10 +1219,7 @@ async function gameThatGame(date, archive) {
       ${revivePromptHTML("tg", "thatgame", date, adPhase, "Revive and get <b>1 extra guess</b> at naming this game. The answer stays hidden unless you give up.")}
       <p class="feedback ${cls || ""}">${esc(msg || "")}</p>`
       : `
-      ${hintBarHTML("tgHint", "💡 Use hint — reveal a team", facts >= FACTS.length ? "Both team hints are already revealed." : "")}
-      <input class="guess-input" id="tgSearch" placeholder="Search the candidate games…" autocomplete="off" style="width:100%">
-      <div class="search-list mt" id="tgList"></div>
-      <p class="feedback ${cls || ""}">${esc(msg || "")}</p>`}
+      ${hintBarHTML("tgHint", "💡 Use hint — reveal a team", facts >= FACTS.length ? "Both team hints are already revealed." : "")}`}
     `);
     $("#tgToggle").addEventListener("click", () => { showWP = !showWP; render(); });
     if (revivePending && !finished) wireRevivePrompt("tg", "thatgame", date,
@@ -1135,16 +1237,22 @@ async function gameThatGame(date, archive) {
       facts++; hintsUsed++; save();
       render("Hint spent — a team is on the board above.", "good");
     });
-    const list = $("#tgList"), search = $("#tgSearch");
-    function draw(q) {
-      const items = data.games.filter(x => !q || x.shortLabel.toLowerCase().includes(q.toLowerCase()));
-      list.innerHTML = items.map(x => `<button class="search-item" data-id="${x.id}">${esc(x.shortLabel)} <span>${esc(x.round)}</span></button>`).join("");
-      $$(".search-item", list).forEach(b => b.addEventListener("click", () => guess(b.dataset.id)));
-    }
+    const pickBtn = $("#tgPick");
+    if (pickBtn) pickBtn.addEventListener("click", () => openPicker({
+      title: "Pick the game", placeholder: "Search the candidate games…",
+      items: data.games.map(x => {
+        const ro = ruledOut(x);
+        return { value: x.id, primary: x.shortLabel, secondary: x.round + (ro ? " · ✗ Ruled out" : ""), disabled: ro };
+      }),
+      onPick: it => guess(it.value),
+    }));
     function guess(id) {
-      if (id === pz.id) { guesses.push(id); won = true; finished = true; }
+      const picked = data.games.find(x => x.id === id);
+      let fb = "";
+      if (id === pz.id) { guesses.push(id); feedbacks.push(""); won = true; finished = true; }
       else {
-        guesses.push(id);
+        fb = picked ? pickFeedback(picked) : "";
+        guesses.push(id); feedbacks.push(fb);
         if (guesses.length >= maxGuesses()) {
           /* Out of guesses: revive prompt before any reveal (max 2). */
           if (revivesUsed < 2) { revivePending = true; save(); return render("Out of guesses — revive, or give up and see the answer.", "bad"); }
@@ -1153,10 +1261,8 @@ async function gameThatGame(date, archive) {
       }
       if (finished && !archive) recordResult("thatgame", date, won, `Name That Game: ${won ? "got it in " + guesses.length + "/" + maxGuesses() : "missed"} (${pz.label})`);
       save();
-      render(finished ? "" : "Not that game. A new clue is on the board.", "bad");
+      render(finished ? "" : fb, "bad");
     }
-    search.addEventListener("input", () => draw(search.value));
-    draw("");
   }
   render();
 }
@@ -1397,10 +1503,7 @@ async function gameTree(date, archive) {
           reveal = ok ? `<div class="tn-note">✓ Correct.</div>` : `<div class="tn-note">✗ It was <b>${esc(n.answer)}</b>.</div>`;
         }
         body += `<div class="tree-node ${cls}"><div class="tn-what">❓ Who's missing?</div><div class="tn-note">${esc(tx(n.note))}</div>
-          <select class="blank-select" id="blank${i}" ${checked || revivePending ? "disabled" : ""}>
-            <option value="">Choose the player…</option>
-            ${seededShuffle(n.options.map(o => o.trim()), tree.id + i).map(o => `<option ${o === cur ? "selected" : ""} value="${esc(o)}">${esc(o)}</option>`).join("")}
-          </select>${reveal}
+          <button type="button" class="blank-select picker-bar" id="blank${i}" data-i="${i}" ${checked || revivePending ? "disabled" : ""}>${cur ? esc(cur) : "Choose the player…"}</button>${reveal}
           ${checked || revivePending ? "" : hinted[i]
             ? `<div class="tn-note">💡 ${esc(blankHintText(n.answer))}</div>`
             : `<button type="button" class="btn ghost small-btn tree-hint" data-i="${i}" ${info.balance <= 0 ? "disabled" : ""}>💡 Hint — first letters</button>`}</div>`;
@@ -1426,9 +1529,15 @@ async function gameTree(date, archive) {
         () => { revivePending = false; checked = true; if (!archive && isTuesday) recordResult("tree", date, score === totalBlanks, `Trade Tree "${tree.title}": ${score}/${totalBlanks} links`); save(); render(); });
       return;
     }
-    $$(".blank-select").forEach(s => s.addEventListener("change", () => {
-      sel[s.id.replace("blank", "")] = s.value;
-      save();
+    $$(".blank-select").forEach(btn => btn.addEventListener("click", () => {
+      const i = Number(btn.dataset.i);
+      const node = tree.nodes[i];
+      const opts = seededShuffle(node.options.map(o => o.trim()), tree.id + i);
+      openPicker({
+        title: "Who's missing?", search: opts.length > 8, placeholder: "Search players…",
+        items: opts.map(o => ({ primary: o, secondary: null, value: o })),
+        onPick: it => { sel[i] = it.value; save(); render(); },
+      });
     }));
     $$(".tree-hint").forEach(b => b.addEventListener("click", () => {
       if (!spendHint()) return;
@@ -1438,9 +1547,6 @@ async function gameTree(date, archive) {
     }));
     const chk = $("#treeCheck");
     if (chk) chk.addEventListener("click", () => {
-      tree.nodes.forEach((n, i) => {
-        if (n.type === "blank") { const el = $(`#blank${i}`); if (el) sel[i] = el.value; }
-      });
       score = 0;
       tree.nodes.forEach((n, i) => { if (n.type === "blank" && sel[i] === n.answer) score++; });
       if (score < totalBlanks && !treeRevived) {

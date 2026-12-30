@@ -99,7 +99,7 @@ svg text{font-family:var(--font)}
 .hint-row{display:flex;gap:10px;align-items:baseline;background:var(--bg2);border:1px solid var(--line);
   border-left:4px solid var(--teal);border-radius:8px;padding:9px 12px;font-size:.95rem;line-height:1.4}
 .hint-row.locked{opacity:.45;border-left-color:var(--faint)}
-.hint-row .hint-k{font-size:.68rem;letter-spacing:.12em;text-transform:uppercase;color:var(--teal);flex:none;width:86px}
+.hint-row .hint-k{font-size:.68rem;letter-spacing:.12em;text-transform:uppercase;color:var(--teal);flex:none;width:104px}
 .hint-row.locked .hint-k{color:var(--faint)}
 
 .guess-form{display:flex;gap:8px;margin:12px 0;flex-wrap:wrap}
@@ -145,7 +145,7 @@ svg text{font-family:var(--font)}
 .tree-link{width:2px;height:22px;background:repeating-linear-gradient(var(--orange) 0 5px,transparent 5px 10px);margin-left:26px}
 .tree-node.blank-node{border-style:dashed}
 .tree-node.right{border-color:var(--green)} .tree-node.missed{border-color:var(--red)}
-select.blank-select{width:100%;margin-top:8px;background:var(--panel);color:var(--chalk);border:1px solid var(--line);
+.blank-select{width:100%;margin-top:8px;background:var(--panel);color:var(--chalk);border:1px solid var(--line);
   border-radius:8px;padding:10px;font-size:.95rem}
 
 .hint-bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:12px 0;background:var(--bg2);
@@ -170,6 +170,15 @@ select.blank-select{width:100%;margin-top:8px;background:var(--panel);color:var(
 .modal{position:fixed;inset:0;background:rgba(4,6,10,.72);display:flex;align-items:center;justify-content:center;z-index:50;padding:16px}
 .modal-card{background:var(--panel);border:1px solid var(--line);border-radius:16px;max-width:520px;width:100%;padding:22px;max-height:88vh;overflow:auto}
 
+/* Shot Chart Easy winning popup */
+.win-pop{text-align:center}
+.win-photo{width:230px;height:230px;object-fit:cover;object-position:top center;border-radius:16px;border:2px solid var(--line);background:#0e1420}
+.win-avatar{width:150px;height:150px;font-size:2.6rem;margin:0 auto}
+.win-name{font-family:var(--font-display);font-size:1.9rem;margin:14px 0 2px;letter-spacing:.02em}
+.win-meta{color:var(--orange);font-weight:700;margin:0 0 8px;letter-spacing:.06em}
+.win-stats{color:var(--chalk);margin:0 0 6px;line-height:1.5}
+.win-line{font-family:var(--font-display);font-size:1.25rem;font-weight:800;margin:10px 0 16px}
+
 .yt-box{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;background:#1d1210;border:1px solid #7a3a22;border-radius:12px;padding:14px;margin:14px 0}
 .yt-box b{display:block;font-size:1rem;margin-bottom:3px}
 .yt-box span{display:block;color:var(--dim);font-size:.88rem;line-height:1.45}
@@ -186,6 +195,15 @@ select.blank-select{width:100%;margin-top:8px;background:var(--panel);color:var(
   color:var(--chalk);padding:10px 14px;text-align:left;font-size:.95rem}
 .search-item:hover{background:var(--panel2)}
 .search-item span{color:var(--dim);font-size:.84rem}
+.search-item.ruled-out{opacity:.42}
+.search-item.ruled-out span{color:var(--red)}
+
+/* Name That Game "shape of the game" stat boxes */
+.shape-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:12px 0 4px}
+.shape-stat{background:var(--bg2);border:1px solid var(--line);border-radius:10px;padding:10px 6px;text-align:center}
+.shape-v{display:block;font-weight:800;font-size:1.02rem}
+.shape-k{display:block;font-size:.66rem;letter-spacing:.1em;text-transform:uppercase;color:var(--faint);margin-top:3px}
+@media(max-width:560px){.shape-grid{grid-template-columns:repeat(2,1fr)}}
 
 /* Shot Chart Hard: 4 lock-in boxes, hearts, refill offer */
 .hard-box{background:var(--bg2);border:1px solid var(--line);border-radius:12px;padding:13px 15px;margin:12px 0}
@@ -226,18 +244,17 @@ select.blank-select{width:100%;margin-top:8px;background:var(--panel);color:var(
 .stat-table tr.bd-close td{background:rgba(62,207,110,.09)}
 .stat-table tr.bd-gap td{background:rgba(244,83,106,.08)}
 
-/* autocomplete combobox (Shot Chart guess box, Stat Twin hard-mode search) */
-.combo{position:relative;display:flex}
-.guess-form .combo{flex:1;min-width:200px}
-.combo .guess-input{flex:1;min-width:0}
-.combo-drop{position:absolute;top:calc(100% + 6px);left:0;right:0;z-index:60;background:var(--panel2);
-  border:1px solid var(--line);border-radius:10px;max-height:320px;overflow:auto;
-  box-shadow:0 14px 34px rgba(0,0,0,.55)}
-.combo-item{display:flex;justify-content:space-between;align-items:center;gap:10px;width:100%;min-height:48px;
-  padding:10px 14px;background:transparent;border:none;border-bottom:1px solid var(--line);
-  color:var(--chalk);font-size:1rem;text-align:left;cursor:pointer}
-.combo-item:last-child{border-bottom:none}
-.combo-item:hover,.combo-item.active{background:var(--panel)}
-.combo-item .combo-name{font-weight:600}
-.combo-item .combo-sub{color:var(--dim);font-size:.84rem;white-space:nowrap}
+/* shared pop-up picker */
+.picker-bar{cursor:pointer;text-align:left}
+.guess-form .picker-bar{flex:1;min-width:200px}
+.picker-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
+.picker-x{background:none;border:none;color:var(--chalk);font-size:1.25rem;cursor:pointer;padding:4px 8px;line-height:1}
+.picker-search{width:100%;margin-bottom:10px}
+.picker-list{max-height:56vh;overflow:auto}
+.picker-row{display:flex;align-items:center;gap:10px;min-height:48px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;margin-bottom:8px;background:var(--bg2)}
+.picker-row.ruled-out{opacity:.42}
+.picker-main{flex:1;min-width:0}
+.picker-name{font-weight:700;display:block}
+.picker-sub{color:var(--dim);font-size:.84rem;display:block}
+.picker-select{padding:8px 14px;flex:none}
 .combo-empty{padding:12px 14px;color:var(--dim);font-size:.9rem}
