@@ -198,6 +198,12 @@ svg text{font-family:var(--font)}
 .search-item.ruled-out{opacity:.42}
 .search-item.ruled-out span{color:var(--red)}
 
+/* Name That Game free-fact bubbles (above the chart, below the date) */
+.fact-bubbles{display:flex;gap:8px;flex-wrap:wrap;margin:2px 0 12px}
+.fact-bubble{display:inline-flex;align-items:center;height:34px;padding:0 14px;border-radius:999px;
+  background:linear-gradient(180deg,#1e2635,#171e2b);border:1px solid var(--line);
+  font-size:.9rem;font-weight:700;line-height:1;white-space:nowrap;box-shadow:inset 0 1px 0 rgba(255,255,255,.06)}
+
 /* Name That Game "shape of the game" stat boxes */
 .shape-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:12px 0 4px}
 .shape-stat{background:var(--bg2);border:1px solid var(--line);border-radius:10px;padding:10px 6px;text-align:center}

@@ -397,7 +397,7 @@ function courtSVG(shots, reveal) {
 }
 
 /* Shot Chart mode: "easy" (player-only guessing, hint ladder, no points) or
-   "hard" (separate daily puzzle, 4 boxes, 8 lives, /100 — see
+   "hard" (separate daily puzzle, 6 boxes, 10 lives, /100 — see
    renderShotChartHard). UI preference only; each mode keeps its own
    play-store key, so switching modes never disturbs the other mode's state. */
 let scMode = "easy";
@@ -596,22 +596,49 @@ async function gameShotChart(date, archive) {
 
 /* ================= SHOT CHART — HARD MODE =================
    A separate daily puzzle (never the Easy pick, never the same player).
-   One guess = 4 boxes submitted together: Player Name (40 pts), Stat Line
-   PTS/REB/AST (30), Era (10) and the BONUS Exact Year (20) — 100 total.
-   Correct boxes lock in green; a guess that doesn't complete the three
-   required boxes (Name + Stat Line + Era; Year is never required) costs
-   1 of 8 lives. At 0 lives a revive (the site-wide revive prompt)
-   refills to 4 lives, max 2 revives, then the round ends as a loss and
-   locked boxes keep their points.
+   One guess = 6 boxes submitted together (owner, 30 Dec 2026):
+   Player Name (30 pts), Conference (10), Team (15), Stat Line
+   PTS/REB/AST (15), Era (10) and the BONUS Exact Year (20) — 100 total.
+   Correct boxes lock in green; a guess that doesn't complete the five
+   required boxes (Name + Conference + Team + Stat Line + Era; Year is
+   never required) costs 1 of 10 lives (new games; pre-expansion saves
+   keep their stored lives and their 8-heart row — see maxLives in
+   renderShotChartHard). At 0 lives a revive (the site-wide revive
+   prompt) refills to 4 lives, max 2 revives, then the round ends as a
+   loss and locked boxes keep their points.
    Scoring: a box locking on guess n earns
      max(round(value × 0.85^(n−1)), round(value × 25%))
-   so 100 is reachable ONLY by locking all four boxes on guess 1. Each
+   so 100 is reachable ONLY by locking all six boxes on guess 1. Each
    revive also deducts points from the final score (floor 0): 10 per ad
    revive, 5 per Premium free revive. The only hint is the silhouette
    (1 wallet hint). Hard does NOT record a streak result: it's a bonus
-   mode, Easy owns the streak. */
-const SC_BOX_VALUES = { name: 40, stat: 30, era: 10, year: 20 };
-const SC_BOX_LABELS = { name: "Player Name", stat: "Stat Line", era: "Era", year: "Exact Year (bonus)" };
+   mode, Easy owns the streak.
+   MIGRATION (6-box expansion): old play entries have no conf/team
+   locks or selections — they load as unlocked/unselected, with guesses,
+   lives and locked boxes preserved. A game FINISHED under the old
+   4-box values keeps its stored score as the headline score (see
+   storedScore in renderShotChartHard) instead of being rescored. */
+const SC_BOX_VALUES = { name: 30, conf: 10, team: 15, stat: 15, era: 10, year: 20 };
+const SC_BOX_LABELS = { name: "Player Name", conf: "Conference", team: "Team", stat: "Stat Line", era: "Era", year: "Exact Year (bonus)" };
+const SC_BOX_ORDER = ["name", "conf", "team", "stat", "era", "year"];
+/* Team → conference map. The 30 current franchises (15 East / 15 West)
+   plus the historical codes that appear in the shots bank or its era
+   (SEA, NOH, NJN, VAN) with their correct historical conference, so a
+   puzzle's own team is always pickable and always has a conference.
+   Picker lists are built from the 30 current franchises, filtered by
+   the conference in play; a historical puzzle team is added to its
+   conference's list for that puzzle. */
+const SC_TEAM_CONF = {
+  ATL: "East", BOS: "East", BKN: "East", CHA: "East", CHI: "East", CLE: "East", DET: "East", IND: "East", MIA: "East", MIL: "East", NYK: "East", ORL: "East", PHI: "East", TOR: "East", WAS: "East",
+  DAL: "West", DEN: "West", GSW: "West", HOU: "West", LAC: "West", LAL: "West", MEM: "West", MIN: "West", NOP: "West", OKC: "West", PHX: "West", POR: "West", SAC: "West", SAS: "West", UTA: "West",
+  SEA: "West", NOH: "West", VAN: "West", NJN: "East",
+};
+const SC_TEAM_NAMES = {
+  ATL: "Atlanta Hawks", BOS: "Boston Celtics", BKN: "Brooklyn Nets", CHA: "Charlotte Hornets", CHI: "Chicago Bulls", CLE: "Cleveland Cavaliers", DET: "Detroit Pistons", IND: "Indiana Pacers", MIA: "Miami Heat", MIL: "Milwaukee Bucks", NYK: "New York Knicks", ORL: "Orlando Magic", PHI: "Philadelphia 76ers", TOR: "Toronto Raptors", WAS: "Washington Wizards",
+  DAL: "Dallas Mavericks", DEN: "Denver Nuggets", GSW: "Golden State Warriors", HOU: "Houston Rockets", LAC: "LA Clippers", LAL: "Los Angeles Lakers", MEM: "Memphis Grizzlies", MIN: "Minnesota Timberwolves", NOP: "New Orleans Pelicans", OKC: "Oklahoma City Thunder", PHX: "Phoenix Suns", POR: "Portland Trail Blazers", SAC: "Sacramento Kings", SAS: "San Antonio Spurs", UTA: "Utah Jazz",
+  SEA: "Seattle SuperSonics", NOH: "New Orleans Hornets", VAN: "Vancouver Grizzlies", NJN: "New Jersey Nets",
+};
+const SC_CURRENT_TEAMS = Object.keys(SC_TEAM_CONF).filter(c => !["SEA", "NOH", "VAN", "NJN"].includes(c));
 function scEraOf(season) {
   const y = parseInt(String(season).slice(0, 4), 10);
   const d = Math.floor((y % 100) / 10) * 10;
@@ -644,30 +671,40 @@ function renderShotChartHard(date, archive, data, easyPz, uniqueNames) {
   const yearOptions = [...new Set(bank.map(p => parseInt(p.season.slice(0, 4), 10)))].sort((a, b) => a - b);
   const ERAS = ["80s", "90s", "00s", "10s", "20s"];
 
-  let guesses = 0, lives = 8, refills = 0, hintsUsed = 0, silUsed = false;
+  const trueConf = SC_TEAM_CONF[pz.team] || null;
+  /* New games start with 10 lives. A stored game keeps its stored lives
+     AND its original heart-row size (maxLives, defaulting to 8 for
+     pre-expansion saves) — no retroactive hearts. */
+  let guesses = 0, lives = 10, maxLives = 10, refills = 0, hintsUsed = 0, silUsed = false;
   let refillsAd = 0, refillsPrem = 0; // revive split: ad revive −10 pts, Premium free revive −5 pts
-  let locked = { name: null, stat: null, era: null, year: null };
-  let selName = "", selStat = null, selEra = null, selYear = "";
-  let finished = false, won = false;
+  let locked = { name: null, conf: null, team: null, stat: null, era: null, year: null };
+  let selName = "", selConf = null, selTeam = "", selStat = null, selEra = null, selYear = "";
+  let finished = false, won = false, storedScore = null;
   const play = getPlay("shotchart-hard", date);
   if (play) {
-    guesses = play.guesses || 0; lives = play.lives != null ? play.lives : 8;
+    guesses = play.guesses || 0; lives = play.lives != null ? play.lives : 10;
+    maxLives = play.maxLives || 8;
     refills = play.refills || 0; hintsUsed = play.hintsUsed || 0; silUsed = !!play.silUsed;
     refillsAd = play.refillsAd || 0; refillsPrem = play.refillsPrem || 0;
     /* Plays saved before the split existed only stored the total: count
        those as ad revives (the conservative reading). */
     if (refills && !refillsAd && !refillsPrem) refillsAd = refills;
-    locked = Object.assign({ name: null, stat: null, era: null, year: null }, play.locked || {});
-    selName = play.selName || ""; selStat = play.selStat != null ? play.selStat : null;
+    /* Old entries have no conf/team locks: they default to unlocked. */
+    locked = Object.assign({ name: null, conf: null, team: null, stat: null, era: null, year: null }, play.locked || {});
+    selName = play.selName || ""; selConf = play.selConf || null; selTeam = play.selTeam || "";
+    selStat = play.selStat != null ? play.selStat : null;
     selEra = play.selEra || null; selYear = play.selYear || "";
     finished = !!play.finished; won = !!play.won;
+    /* A game finished under the old box values keeps its stored score
+       as the headline — never rescore a finished game. */
+    if (finished && typeof play.score === "number") storedScore = play.score;
   }
   let adPhase = null; // null | "playing" | "claim" (in-memory; ads are simulated)
   function save() {
-    setPlay("shotchart-hard", date, { guesses, lives, refills, refillsAd, refillsPrem, hintsUsed, silUsed, locked, selName, selStat, selEra, selYear, finished, won, score: totalScore() });
+    setPlay("shotchart-hard", date, { guesses, lives, maxLives, refills, refillsAd, refillsPrem, hintsUsed, silUsed, locked, selName, selConf, selTeam, selStat, selEra, selYear, finished, won, score: totalScore() });
   }
   function breakdown() {
-    return ["name", "stat", "era", "year"].map(box => ({ box, label: SC_BOX_LABELS[box], lockGuess: locked[box], pts: scBoxPoints(box, locked[box]) }));
+    return SC_BOX_ORDER.map(box => ({ box, label: SC_BOX_LABELS[box], lockGuess: locked[box], pts: scBoxPoints(box, locked[box]) }));
   }
   function rawScore() { return breakdown().reduce((a, b) => a + b.pts, 0); }
   /* Revive cost: 10 pts per ad revive, 5 pts per Premium free revive;
@@ -679,10 +716,23 @@ function renderShotChartHard(date, archive, data, easyPz, uniqueNames) {
     if (refillsPrem) parts.push(`${refillsPrem} premium revive${refillsPrem > 1 ? "s" : ""} −${5 * refillsPrem}`);
     return parts.join(", ");
   }
-  function totalScore() { return Math.max(0, rawScore() - reviveDeduction()); }
+  function totalScore() {
+    if (finished && storedScore != null) return storedScore;
+    return Math.max(0, rawScore() - reviveDeduction());
+  }
+  /* Team picker codes: the 30 current franchises, plus the puzzle's own
+     team when it's a historical code, filtered to the conference in
+     play (locked conference first, else the form's selected one). */
+  function teamCodes() {
+    const codes = SC_CURRENT_TEAMS.slice();
+    if (pz.team && !codes.includes(pz.team) && SC_TEAM_CONF[pz.team]) codes.push(pz.team);
+    const confInPlay = locked.conf ? trueConf : selConf;
+    return confInPlay ? codes.filter(c => SC_TEAM_CONF[c] === confInPlay) : codes;
+  }
+  function teamLabel(code) { return code ? `${code} — ${SC_TEAM_NAMES[code] || code}` : ""; }
   function heartsHTML(animIdx) {
     let s = "";
-    for (let i = 0; i < 8; i++) {
+    for (let i = 0; i < maxLives; i++) {
       if (i < lives) s += `<span class="heart alive">❤️</span>`;
       else if (i === animIdx) s += `<span class="heart gone anim"><span class="heart-base">🤍</span><span class="heart-ball" aria-hidden="true">🏀</span><span class="heart-fall" aria-hidden="true">💔</span></span>`;
       else s += `<span class="heart gone">🤍</span>`;
@@ -700,6 +750,12 @@ function renderShotChartHard(date, archive, data, easyPz, uniqueNames) {
     const nameInner = locked.name
       ? `<p class="hard-locked-val">${esc(pz.player)}</p>`
       : `<input class="guess-input picker-bar" id="scHardName" placeholder="Player name — tap to pick…" autocomplete="off" readonly value="${esc(selName)}">`;
+    const confInner = locked.conf
+      ? `<p class="hard-locked-val">${trueConf}ern Conference</p>`
+      : `<div class="row-flex">${["East", "West"].map(c => `<button type="button" class="mode-tab sc-conf-opt ${selConf === c ? "active" : ""}" data-conf="${c}">${c}ern</button>`).join("")}</div>`;
+    const teamInner = locked.team
+      ? `<p class="hard-locked-val">${esc(teamLabel(pz.team))}</p>`
+      : `<input class="guess-input picker-bar" id="scHardTeam" placeholder="Team — tap to pick…" autocomplete="off" readonly value="${esc(teamLabel(selTeam))}">`;
     const statInner = locked.stat
       ? `<p class="hard-locked-val">${trueLine.PTS} PTS · ${trueLine.TRB} REB · ${trueLine.AST} AST</p>`
       : `<div class="options-grid">${statOptions.map(l => `<button type="button" class="option-btn sc-stat-opt ${selStat === lineKey(l) ? "selected" : ""}" data-line="${lineKey(l)}"><span class="opt-name">${l.PTS} PTS · ${l.TRB} REB · ${l.AST} AST</span></button>`).join("")}</div>`;
@@ -710,9 +766,11 @@ function renderShotChartHard(date, archive, data, easyPz, uniqueNames) {
       ? `<p class="hard-locked-val">${startYear} (${esc(pz.season)})</p>`
       : `<select class="blank-select" id="scHardYear"><option value="">Choose the season's starting year…</option>${yearOptions.map(y => `<option value="${y}" ${String(y) === String(selYear) ? "selected" : ""}>${y}</option>`).join("")}</select>`;
     return boxShell("name", "1 · Player Name", nameInner)
-      + boxShell("stat", "2 · Stat Line (PTS / REB / AST)", statInner)
-      + boxShell("era", "3 · Era", eraInner)
-      + boxShell("year", "4 · Exact Year — bonus, not required", yearInner);
+      + boxShell("conf", "2 · Conference", confInner)
+      + boxShell("team", "3 · Team", teamInner)
+      + boxShell("stat", "4 · Stat Line (PTS / REB / AST)", statInner)
+      + boxShell("era", "5 · Era", eraInner)
+      + boxShell("year", "6 · Exact Year — bonus, not required", yearInner);
   }
   function resultHTML() {
     const rows = breakdown().map(b => `<div class="hint-row"><span class="hint-k">${esc(b.label)}</span><span>${b.lockGuess ? `Locked on guess ${b.lockGuess}` : "Not locked"} — <b>${b.pts} pts</b></span></div>`).join("");
@@ -738,7 +796,7 @@ function renderShotChartHard(date, archive, data, easyPz, uniqueNames) {
     const info = hintInfo();
     view.innerHTML = gameShell(g, date, archive, `
       ${scModeTabsHTML()}
-      <p class="small">Hard mode: a different player's chart. Lock the <b>Player Name</b>, <b>Stat Line</b> and <b>Era</b> boxes to solve it — the <b>Exact Year</b> is a bonus. Every guess that doesn't finish the job costs a heart.</p>
+      <p class="small">Hard mode: a different player's chart. Lock the <b>Player Name</b>, <b>Conference</b>, <b>Team</b>, <b>Stat Line</b> and <b>Era</b> boxes to solve it — the <b>Exact Year</b> is a bonus. Every guess that doesn't finish the job costs a heart.</p>
       <div class="court-wrap">${courtSVG(pz.shots, finished)}</div>
       ${heartsHTML(animIdx != null ? animIdx : -1)}
       ${silUsed ? `<div class="hint-row" style="margin:10px 0"><span class="hint-k">Silhouette</span><span>${pz.silhouette ? `<img src="${esc(ssrc(pz.silhouette))}" alt="Player silhouette" style="height:170px">` : `No era portrait on file — he did this for the ${esc(pz.team)}.`}</span></div>` : ""}
@@ -750,7 +808,7 @@ function renderShotChartHard(date, archive, data, easyPz, uniqueNames) {
       <button type="button" class="btn" id="scHardGuess" ${lives <= 0 ? "disabled" : ""}>Lock in guess (${guesses} guessed)</button>
       ${refillHTML()}
       <p class="feedback ${msgCls || ""}">${esc(msg || "")}</p>`}
-      <p class="small mt"><b>How scoring works:</b> Player Name 40 pts · Stat Line 30 · Exact Year (bonus) 20 · Era 10 — 100 total. A box only earns full points if it locks on your first guess; each later guess decays it (×0.85 per extra guess, never below 25% of its value). So 100 needs all four boxes right first try. Each revive costs points off your final score, floor 0 — <b>10 points</b> for an ad revive, <b>5 points</b> for a Premium free revive — on top of the decay from the extra guesses. Boxes you locked keep their points even if you run out of lives.</p>
+      <p class="small mt"><b>How scoring works:</b> Player Name 30 pts · Conference 10 · Team 15 · Stat Line 15 · Era 10 · Exact Year (bonus) 20 — 100 total. A box only earns full points if it locks on your first guess; each later guess decays it (×0.85 per extra guess, never below 25% of its value). So 100 needs all six boxes right first try. Each revive costs points off your final score, floor 0 — <b>10 points</b> for an ad revive, <b>5 points</b> for a Premium free revive — on top of the decay from the extra guesses. Boxes you locked keep their points even if you run out of lives.</p>
     `);
     wireScModeTabs(date, archive);
     const sh = $("#scHardShare");
@@ -760,6 +818,18 @@ function renderShotChartHard(date, archive, data, easyPz, uniqueNames) {
     if (nameInp) nameInp.addEventListener("click", () => openPicker({
       title: "Pick a player", placeholder: "Search players…", items: uniqueNames.map(n => ({ primary: n, secondary: null, value: n })),
       onPick: it => { selName = it.value; save(); render(msg, msgCls); },
+    }));
+    $$(".sc-conf-opt").forEach(b => b.addEventListener("click", () => {
+      selConf = b.dataset.conf;
+      /* A team picked from the other conference can't stay selected. */
+      if (selTeam && SC_TEAM_CONF[selTeam] !== selConf) selTeam = "";
+      save(); render(msg, msgCls);
+    }));
+    const teamInp = $("#scHardTeam");
+    if (teamInp) teamInp.addEventListener("click", () => openPicker({
+      title: "Pick a team", placeholder: "Search teams…",
+      items: teamCodes().map(c => ({ primary: SC_TEAM_NAMES[c] || c, secondary: c, value: c })),
+      onPick: it => { selTeam = it.value; save(); render(msg, msgCls); },
     }));
     $$(".sc-stat-opt").forEach(b => b.addEventListener("click", () => { selStat = b.dataset.line; save(); render(msg, msgCls); }));
     $$(".sc-era-opt").forEach(b => b.addEventListener("click", () => { selEra = b.dataset.era; save(); render(msg, msgCls); }));
@@ -789,11 +859,13 @@ function renderShotChartHard(date, archive, data, easyPz, uniqueNames) {
     const thisGuess = guesses + 1;
     let newly = 0;
     if (!locked.name && selName && (norm(selName) === norm(pz.player) || norm(selName) === norm(lastName))) { locked.name = thisGuess; newly++; }
+    if (!locked.conf && selConf && selConf === trueConf) { locked.conf = thisGuess; newly++; }
+    if (!locked.team && selTeam && selTeam === pz.team) { locked.team = thisGuess; newly++; }
     if (!locked.stat && selStat && selStat === lineKey(trueLine)) { locked.stat = thisGuess; newly++; }
     if (!locked.era && selEra && selEra === trueEra) { locked.era = thisGuess; newly++; }
     if (!locked.year && selYear && Number(selYear) === startYear) { locked.year = thisGuess; newly++; }
     guesses = thisGuess;
-    if (locked.name && locked.stat && locked.era) {
+    if (locked.name && locked.conf && locked.team && locked.stat && locked.era) {
       finished = true; won = true; save();
       render();
       return;
@@ -1099,21 +1171,32 @@ async function gameThatGame(date, archive) {
     `The other team on the floor: <b>${esc(loseTeam)}</b>.`,
   ];
   /* "Easier package" (owner, 30 Dec 2026): Stage and Era are FREE
-     starting clues — revealed before any guess and never counted as
-     unlocks. The miss-ladder keeps Final margin / Top scorer / The year
-     at levels 1–3 (unchanged, so saved in-progress games — whose unlock
-     count is just their guess count — map 1:1), and the old level-4
-     Stage slot is replaced by the WINNING TEAM'S CONFERENCE, a fact the
-     data fully determines (winner + this static team→conference map). */
+     starting facts — originally rendered as rows in the clue ladder.
+     Owner follow-up (30 Dec 2026): they are NOT hints — they now render
+     as bubble chips above the chart (see bubblesHTML), and the Final
+     Margin ladder row is GONE (the final score is public from the
+     start in the shape-stat box). The ladder is now 3 layers: Top
+     scorer / The year / Winner's conference (winner + this static
+     team→conference map).
+     SAVED-GAME MAPPING: play entries store only the guess count, and
+     ladder unlocks were always derived from it. Old ladder revealed at
+     guess counts 1/2/3/4 = margin/scorer/year/conference. New ladder
+     level = max(0, guesses − 1): old level 1 (margin) maps to new
+     level 0 because the margin fact is now public via the final-score
+     box (nothing is taken away — the score box shows MORE than the old
+     row did), old 2 (scorer) → new 1, old 3 (year) → new 2, old 4
+     (conference) → new 3. Every fact a player had earned stays earned;
+     guesses, feedbacks and revive state are untouched. */
   const TEAM_CONF = { BOS: "Eastern", CHI: "Eastern", CLE: "Eastern", DET: "Eastern", MIA: "Eastern", MIL: "Eastern", PHI: "Eastern", TOR: "Eastern",
     DAL: "Western", DEN: "Western", GSW: "Western", HOU: "Western", LAL: "Western", MIN: "Western", OKC: "Western", PHX: "Western", POR: "Western", SAC: "Western", SAS: "Western", UTA: "Western" };
   const confOf = t => TEAM_CONF[t] || null;
   const eraOfYear = y => Math.floor(y / 10) * 10 + "s";
   const winnerOf = x => x.finalHome > x.finalAway ? x.home : x.away;
   const loserOf = x => x.finalHome > x.finalAway ? x.away : x.home;
-  function freeCluesHTML() {
-    return `<div class="hint-row"><span class="hint-k">Stage</span><span>${esc(pz.round)} — free from the start</span></div>
-      <div class="hint-row"><span class="hint-k">Era</span><span>${esc(eraOfYear(pz.year))} — free from the start</span></div>`;
+  /* Free starting facts as bubble chips — rendered above the chart,
+     below the date (owner, 30 Dec 2026). NOT part of the hint ladder. */
+  function bubblesHTML() {
+    return `<div class="fact-bubbles" id="tgBubbles"><span class="fact-bubble">Era: ${esc(eraOfYear(pz.year))}</span><span class="fact-bubble">${esc(pz.round)}</span></div>`;
   }
   /* "Shape of the game" stats, computed from the stored margin curve
      (home-lead series, ~104 sampled points): biggest lead = max |lead|;
@@ -1129,8 +1212,7 @@ async function gameThatGame(date, archive) {
     const maxT = c[c.length - 1][0];
     const ot = maxT > 2880 ? Math.round((maxT - 2880) / 300) : 0;
     const fm = Math.abs(pz.finalHome - pz.finalAway);
-    const band = fm <= 5 ? "Squeaker" : fm <= 10 ? "Close" : "Comfortable";
-    return { biggest, changes, ot, fm, band };
+    return { biggest, changes, ot, fm };
   })();
   function shapeHTML() {
     const otTxt = curveStats.ot === 0 ? "No OT" : curveStats.ot === 1 ? "OT" : curveStats.ot + "OT";
@@ -1138,16 +1220,18 @@ async function gameThatGame(date, archive) {
       <div class="shape-stat"><span class="shape-v">${curveStats.biggest} pts</span><span class="shape-k">Biggest lead</span></div>
       <div class="shape-stat"><span class="shape-v">${curveStats.changes}</span><span class="shape-k">Lead changes</span></div>
       <div class="shape-stat"><span class="shape-v">${otTxt}</span><span class="shape-k">Overtime</span></div>
-      <div class="shape-stat"><span class="shape-v">${curveStats.fm} pts · ${curveStats.band}</span><span class="shape-k">Final margin</span></div>
+      <div class="shape-stat"><span class="shape-v">${pz.finalAway}–${pz.finalHome}</span><span class="shape-k">Final score</span></div>
     </div>`;
   }
   function cluesHTML() {
-    const u = guesses.length;
+    /* 3-layer ladder. Level derives from the guess count with the
+       saved-game mapping documented above: level = guesses − 1 (the
+       old level-1 fact, final margin, is public from the start now). */
+    const lvl = finished ? 99 : Math.max(0, guesses.length - 1);
     const rows = [
-      ["Final margin", u >= 1 || finished ? `Decided by ${Math.abs(pz.finalHome - pz.finalAway)} points (${pz.finalAway}–${pz.finalHome}, away–home).` : null],
-      ["Top scorer", u >= 2 || finished ? (pz.topScorer ? `${pz.topScorer.name} — ${pz.topScorer.points} points.` : "Not available for this one.") : null],
-      ["The year", u >= 3 || finished ? `${pz.year}.` : null],
-      ["Winner's conference", u >= 4 || finished ? `The winner came from the ${confOf(winTeam)} Conference.` : null],
+      ["Top scorer", lvl >= 1 ? (pz.topScorer ? `${pz.topScorer.name} — ${pz.topScorer.points} points.` : "Not available for this one.") : null],
+      ["The year", lvl >= 2 ? `${pz.year}.` : null],
+      ["Winner's conference", lvl >= 3 ? `The winner came from the ${confOf(winTeam)} Conference.` : null],
     ];
     return rows.map(([k, v]) => `<div class="hint-row ${v ? "" : "locked"}"><span class="hint-k">${k}</span><span>${v ? esc(v) : "Locked — miss a guess to reveal"}</span></div>`).join("");
   }
@@ -1166,14 +1250,18 @@ async function gameThatGame(date, archive) {
     return "Different era, different teams.";
   }
   /* Smart candidate list: a candidate is ruled out only by facts the
-     player has actually been shown (free stage/era, unlocked ladder
-     facts, spent wallet facts) — and never the correct game. */
+     player has actually been shown — and never the correct game.
+     Known from the start: stage + era (bubbles) and the final margin
+     (derivable from the public final-score box). Ladder facts grey
+     only once revealed (scorer at 2 guesses, year at 3, conference at
+     4 — the same guess counts that earned them under the old ladder),
+     as do spent wallet facts. */
   function ruledOut(x) {
     if (x.id === pz.id) return false;
     if (x.round !== pz.round) return true;
     if (eraOfYear(x.year) !== eraOfYear(pz.year)) return true;
+    if (Math.abs(x.finalHome - x.finalAway) !== curveStats.fm) return true;
     const u = guesses.length;
-    if (u >= 1 && Math.abs(x.finalHome - x.finalAway) !== curveStats.fm) return true;
     if (u >= 2 && pz.topScorer && x.topScorer && x.topScorer.name !== pz.topScorer.name) return true;
     if (u >= 3 && x.year !== pz.year) return true;
     if (u >= 4 && confOf(winnerOf(x)) !== confOf(winTeam)) return true;
@@ -1196,6 +1284,7 @@ async function gameThatGame(date, archive) {
   }
   function render(msg, cls) {
     view.innerHTML = gameShell(g, date, archive, `
+      ${bubblesHTML()}
       <div class="court-wrap">${chartSVG(showWP ? pz.wp : pz.margin, showWP)}</div>
       <div class="row-flex mt">
         <button class="btn ghost" id="tgToggle">${showWP ? "Show margin curve" : "Show win probability"}</button>
@@ -1206,8 +1295,7 @@ async function gameThatGame(date, archive) {
       <p class="feedback ${cls || ""}">${esc(msg || "")}</p>
       ${historyHTML()}` : ""}
       ${shapeHTML()}
-      <div class="hint-stack" id="tgFree">${freeCluesHTML()}</div>
-      <div class="hint-stack">${cluesHTML()}</div>
+      <div class="hint-stack" id="tgClues">${cluesHTML()}</div>
       ${facts ? `<div class="hint-stack">${Array.from({ length: facts }, (_, i) => `<div class="hint-row"><span class="hint-k">Hint</span><span>${FACTS[i]}</span></div>`).join("")}</div>` : ""}
       ${finished ? `
       <div class="result-hero"><p class="big">${won ? "📈 Called it!" : "📉 It was…"}</p>
