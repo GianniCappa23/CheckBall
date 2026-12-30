@@ -81,7 +81,7 @@ button{font-family:var(--font);cursor:pointer}
   border-radius:999px;padding:3px 9px}
 .tag.hot{color:var(--orange);border-color:var(--orange-d)}
 .tag.done{color:var(--green);border-color:#1f5136}
-.tag.sunday{color:var(--gold);border-color:#6b5518}
+.tag.weekly{color:var(--gold);border-color:#6b5518}
 
 .panel{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:18px}
 .back-link{color:var(--dim);font-weight:600;display:inline-block;margin-bottom:12px}

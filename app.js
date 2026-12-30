@@ -26,6 +26,21 @@ function dayNumber(key) {
 }
 function puzzleForDate(bank, key) { return bank[((dayNumber(key) % bank.length) + bank.length) % bank.length]; }
 function weekIndex(key) { return Math.floor(dayNumber(key) / 7); }
+/* Trade Tree weeks run Tuesday-to-Tuesday (the feature moved from Sunday
+   to Tuesday, 30 Dec 2026). dayNumber 5 (1970-01-06) was a Tuesday, so a
+   date's Tuesday is dayNumber - ((dayNumber - 5) mod 7). */
+function isTuesdayKey(key) { return new Date(key + "T12:00:00").getDay() === 2; }
+function tuesdayWeekIndex(key) {
+  const dn = dayNumber(key);
+  const sinceTue = (((dn - 5) % 7) + 7) % 7;
+  return Math.floor((dn - sinceTue - 5) / 7);
+}
+function nextTuesdayKey(key) {
+  const d = new Date(key + "T12:00:00");
+  const delta = (((2 - d.getDay()) % 7) + 7) % 7 || 7;
+  d.setDate(d.getDate() + delta);
+  return dateKey(d);
+}
 function fmtDate(key) {
   const [y, m, d] = key.split("-").map(Number);
   return new Date(y, m - 1, d).toLocaleDateString("en-AU", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
@@ -334,7 +349,7 @@ const GAMES = [
   { id: "thatgame", icon: "📈", name: "Name That Game", desc: "One famous playoff game reduced to its scoring-margin curve. No teams, no date — just the shape of the night.", tag: "Daily" },
   { id: "twin", icon: "👥", name: "Stat Twin", desc: "Two stat lines, decades apart, nearly identical. Our own similarity model, computed from real season stats.", tag: "Daily" },
   { id: "runnerup", icon: "🥈", name: "Runner-Up", desc: "Everyone remembers who won the MVP. Ball knowers remember who finished second.", tag: "Daily" },
-  { id: "tree", icon: "🌳", name: "Trade Tree", desc: "Trace what a trade eventually became, link by link. The Sunday deep-cut.", tag: "Sundays", sunday: true },
+  { id: "tree", icon: "🌳", name: "Trade Tree", desc: "Trace what a trade eventually became, link by link. The Tuesday deep-cut.", tag: "Tuesdays", weekly: true },
 ];
 
 async function renderHome() {
@@ -343,7 +358,7 @@ async function renderHome() {
     const st = gameState(g.id);
     const play = getPlay(g.id, key);
     const played = st.results[key] || (play && play.finished ? { won: !!play.won } : null);
-    const tags = [`<span class="tag ${g.sunday ? "sunday" : "hot"}">${g.sunday ? "Sunday feature" : "Daily"}</span>`];
+    const tags = [`<span class="tag ${g.weekly ? "weekly" : "hot"}">${g.weekly ? "Tuesday feature" : "Daily"}</span>`];
     if (played) tags.push(`<span class="tag done">${played.won ? "Solved today ✓" : "Played today"}</span>`);
     else if (play) tags.push(`<span class="tag">In progress</span>`);
     if (st.streak > 0) tags.push(`<span class="tag">🔥 ${st.streak}</span>`);
@@ -1151,11 +1166,20 @@ async function gameRunnerUp(date, archive) {
   const g = GAMES[3];
   const data = await loadData("runnerup");
   const pz = puzzleForDate(data.puzzles, date);
-  /* Option faces: verified portraits from the Shot Chart bank, matched on
-     player + season (that bank's portraits are season-verified). Anything
-     unmatched gets the initials fallback — coverage is small (~6%). */
+  /* Option faces, matched by exact player NAME (identity aid — the face
+     may be from another season, but never another person): first the Shot
+     Chart bank's era portraits, then the twin pool's headshots (current
+     CDN faces for active players, older pool portraits). Anything
+     unmatched gets the initials fallback. Coverage after the Dec 2026
+     portrait pass: ~375 of 972 option slots (was 59 with season-exact
+     matching). Same-name different-person traps (Gary Payton Sr/Jr,
+     Ron Harper Sr/Jr) have no source portrait and stay initials. */
   const ruFaces = {};
-  ((await loadData("shots")).puzzles || []).forEach(p => { if (p.portrait) ruFaces[p.player + "|" + p.season] = p.portrait; });
+  ((await loadData("shots")).puzzles || []).forEach(p => { if (p.portrait && !(p.player in ruFaces)) ruFaces[p.player] = p.portrait; });
+  ((await loadData("twin_players")).players || []).forEach(p => {
+    const nm = Array.isArray(p) ? p[0] : p.name, pt = Array.isArray(p) ? p[6] : p.portrait;
+    if (nm && pt && !(nm in ruFaces)) ruFaces[nm] = pt;
+  });
   let stage = 0, won2 = false, won3 = false; // stage 0: guess 2nd; 1: bonus 3rd; 2: done
   let pick2 = null, pick3 = null, elim2 = [], elim3 = [], hintsUsed = 0;
   /* Revive (interpretation, see BUILD_LOG): each stage is its own MC
@@ -1182,7 +1206,7 @@ async function gameRunnerUp(date, archive) {
   const opts2 = seededShuffle([pz.second, pz.third, pz.field[3], pz.field[4]].filter(Boolean), date + "ru2");
   const opts3 = seededShuffle(pz.field.slice(2, 5), date + "ru3");
   function optBtn(o, elim, sub) {
-    const face = faceHTML(o.player, ruFaces[o.player + "|" + pz.season]);
+    const face = faceHTML(o.player, ruFaces[o.player]);
     if (elim.includes(o.player)) return `<button class="option-btn face-btn eliminated" disabled>${face}<span class="opt-main"><span class="opt-name">${esc(o.player)}</span><span class="opt-sub">Eliminated by hint</span></span></button>`;
     if (o.player === wrongPick) return `<button class="option-btn face-btn wrong" disabled>${face}<span class="opt-main"><span class="opt-name">${esc(o.player)}</span><span class="opt-sub">Not them — that was your pick</span></span></button>`;
     return `<button class="option-btn face-btn" data-p="${esc(o.player)}" ${revivePending ? "disabled" : ""}>${face}<span class="opt-main"><span class="opt-name">${esc(o.player)}</span>${sub ? `<span class="opt-sub">${sub}</span>` : ""}</span></button>`;
@@ -1224,7 +1248,7 @@ async function gameRunnerUp(date, archive) {
   function render() {
     let body = `
       <div class="panel" style="background:var(--bg2)"><div class="anchor-flex">
-        <div class="avatar">🥇</div><div>
+        ${ruFaces[pz.winner.player] ? `<div class="avatar"><img src="${esc(psrc(ruFaces[pz.winner.player]))}" alt=""></div>` : `<div class="avatar">🥇</div>`}<div>
           <div style="font-weight:800;font-size:1.25rem">${esc(pz.winner.player)} won the ${esc(pz.season)} ${esc(pz.award)}</div>
           <div class="small">Vote share ${pz.winner.share} · ${pz.winner.first != null ? pz.winner.first + " first-place votes" : ""}</div>
           <div class="small">…but who finished <b>second</b>?</div>
@@ -1312,8 +1336,19 @@ function redactNames(text, answers) {
 async function gameTree(date, archive) {
   const g = GAMES[4];
   const data = await loadData("trees");
-  const tree = data.trees[weekIndex(date) % data.trees.length];
-  const isSunday = new Date(date + "T12:00:00").getDay() === 0;
+  /* Weekly feature: a new tree unlocks every TUESDAY. Any other day —
+     daily route or archive — shows the locked/upcoming view naming the
+     next Tuesday; past Tuesdays play exactly as past Sundays used to. */
+  if (!isTuesdayKey(date)) {
+    view.innerHTML = gameShell(g, date, archive, `
+      <div class="result-hero"><p class="big">🔒 Trade Tree is locked</p>
+      <p class="sub">Trade Tree is the <b>Tuesday feature</b> — a new tree unlocks every Tuesday.<br>
+      Next unlock: <b>${fmtDate(nextTuesdayKey(date))}</b>.</p></div>
+      <div class="row-flex" style="justify-content:center"><a class="btn ghost" href="#/">All games</a></div>`);
+    return;
+  }
+  const tree = data.trees[((tuesdayWeekIndex(date) % data.trees.length) + data.trees.length) % data.trees.length];
+  const isTuesday = true;
   const totalBlanks = tree.nodes.filter(n => n.type === "blank").length;
   let checked = false, score = 0, blanks = totalBlanks;
   let sel = {}, hinted = {}, hintsUsed = 0, legacySummary = null;
@@ -1340,7 +1375,7 @@ async function gameTree(date, archive) {
     const hide = checked ? [] : tree.nodes.filter(n => n.type === "blank").map(n => n.answer);
     const tx = t => redactNames(t, hide);
     const info = hintInfo();
-    let body = isSunday ? "" : `<p class="small mb">🌳 Trade Tree is the Sunday feature — you're playing this week's tree in free play.</p>`;
+    let body = `<p class="small mb">🌳 Trade Tree is the Tuesday feature — this week's tree is live.</p>`;
     body += `<h3 style="margin:4px 0">${esc(tx(tree.title))}</h3><p class="small">${esc(tx(tree.intro))}</p>`;
     if (!checked && !revivePending) {
       body += `<div class="hint-bar"><span class="hint-bal">💡 ${info.balance} hint${info.balance === 1 ? "" : "s"} left${info.premium ? " · Premium daily" : ""}</span>
@@ -1388,7 +1423,7 @@ async function gameTree(date, archive) {
       wireRevivePrompt("tree", "tree", date,
         () => adPhase, v => { adPhase = v; }, () => render(),
         () => { treeRevived = true; revivesUsed++; revivePending = false; save(); render(); },
-        () => { revivePending = false; checked = true; if (!archive && isSunday) recordResult("tree", date, score === totalBlanks, `Trade Tree "${tree.title}": ${score}/${totalBlanks} links`); save(); render(); });
+        () => { revivePending = false; checked = true; if (!archive && isTuesday) recordResult("tree", date, score === totalBlanks, `Trade Tree "${tree.title}": ${score}/${totalBlanks} links`); save(); render(); });
       return;
     }
     $$(".blank-select").forEach(s => s.addEventListener("change", () => {
@@ -1417,7 +1452,7 @@ async function gameTree(date, archive) {
         return;
       }
       checked = true;
-      if (!archive && isSunday) recordResult("tree", date, score === blanks, `Trade Tree "${tree.title}": ${score}/${blanks} links`);
+      if (!archive && isTuesday) recordResult("tree", date, score === blanks, `Trade Tree "${tree.title}": ${score}/${blanks} links`);
       save();
       render();
     });
@@ -1474,8 +1509,8 @@ function renderAbout() {
   <p class="small"><b>📈 Name That Game</b> — scoring-margin curves computed from real play-by-play (PlayByPlayV3). Win probability is modelled from that real score sequence with a standard margin-and-clock model.</p>
   <p class="small"><b>👥 Stat Twin</b> — our own similarity model. Each player-season is converted to percentile ranks within its own season (so era pace and three-point volume don't cheat), across scoring, rebounding, playmaking, defence, efficiency and minutes, then matched across all seasons in the dataset. Season stats: Basketball-Reference. Similarity sites exist; every pairing here is computed by us from the raw numbers.</p>
   <p class="small"><b>🥈 Runner-Up</b> — official award-voting tables (Basketball-Reference): vote shares and first-place votes are the real published figures.</p>
-  <p class="small"><b>🌳 Trade Tree</b> — hand-curated headline assets of each deal, checked against the documented transaction record. Minor pieces are omitted for playability, and the game says so.</p>
-  <p class="small"><b>Portraits</b> — official NBA media-day headshots, used only when verified to match the puzzle's season and team. If we can't verify the era, the puzzle ships without a face rather than with the wrong one.</p>
+  <p class="small"><b>🌳 Trade Tree</b> — the weekly feature: a new tree unlocks every <b>Tuesday</b>. Hand-curated headline assets of each deal, checked against the documented transaction record. Minor pieces are omitted for playability, and the game says so.</p>
+  <p class="small"><b>Portraits</b> — Shot Chart portraits are official NBA media-day headshots, used only when verified to match the puzzle's season and team; if we can't verify the era, that puzzle ships without a face rather than with the wrong one. Faces in multiple-choice options are identity headshots (for current players, their current NBA headshot) — there the face may be from another season, but never another player.</p>
   <p class="small"><b>💡 Hints &amp; one attempt</b> — every puzzle is one attempt: finish it and it stays finished, leave mid-game and you resume where you left off. Hints are shared across all games — free players get 3 hints, refilled back to 3 every two weeks; Premium members get 3 fresh hints every day. Using a hint is noted on your result.</p>
   <p class="small"><b>🔁 Revives</b> — lose a game and you're offered a revive before the answer is revealed: watch an ad (simulated in this preview) to keep playing. Premium members get one free revive per game per day, no ad. What a revive grants depends on the game — extra guesses in Shot Chart Easy and Name That Game, one extra pick in Stat Twin and Runner-Up, a heart refill in Shot Chart Hard (where each revive also costs points: 10 for an ad revive, 5 for a Premium free one), one extra check in Trade Tree. Revives are noted on your result.</p>
   <div class="yt-box"><div><b>Watch NBAnalytics on YouTube</b><span>The NBA analytics channel behind CheckBall — new videos and Shorts every week.</span></div><a class="btn yt-btn" href="https://www.youtube.com/@NBAnalytics23" target="_blank" rel="noopener">▶ @NBAnalytics23</a></div>
