@@ -359,7 +359,15 @@ function markOpened(id, date) {
    → × 1.5 premium boost (Phase 1 premium is the ?premium=1 simulation
    and counts as cash premium; the record carries cashPremium so
    Phase 2 can split redeemed premium out). Rounded to whole BP,
-   minimum 1 whenever the base is positive. */
+   minimum 1 whenever the base is positive.
+   ARCHIVE RATE (economy rebalance, 31 Dec 2026): a play whose puzzle
+   date is in the past pays a flat 25% of the adjusted base instead —
+   floor(base × 0.25) after the gate/revive adjustments, with NO hard
+   bonus, NO streak multiplier, NO premium boost and NO double-points
+   buff. Archive play was the economy's biggest faucet (the whole
+   back catalogue at full daily rates); a quarter-rate keeps it worth
+   doing without letting it out-earn today's games. The record
+   carries archive: true and neutral multiplier fields. */
 function awardBP(gameId, date, opts) {
   const bp = loadBP();
   const akey = gameId + ":" + date;
@@ -372,25 +380,31 @@ function awardBP(gameId, date, opts) {
   }
   let revived = false;
   if (!gated && opts.revived && base > 0) { base = Math.floor(base / 2); revived = true; }
-  /* HARD bonus (owner tweak, 30 Dec 2026): Runner-Up is marked HARD,
-     so its base is multiplied by opts.hardMult (1.1) BEFORE the streak
-     and premium multipliers; the final award rounds as usual. The
-     speed gate overrides the bonus entirely (a gated run pays the
-     gate minimum — 0 for Runner-Up — with no hard component). */
-  const hardMult = (!gated && opts.hardMult && base > 0) ? opts.hardMult : null;
-  const effBase = hardMult ? base * hardMult : base;
-  const sm = streakMultOf(effectiveStreak(opts.streakId || gameId));
+  const archive = date < todayKey();
   const prem = isPremium();
-  const pm = prem ? 1.5 : 1;
-  /* Double Points Day Pass (Premium Store buff): while its 24h
-     window is live, every puzzle award is doubled — applied AFTER
-     the streak and premium multipliers, on the gated/revived base
-     alike (the pass doubles whatever the run earned). The flat
-     all-daily bonus and achievement grants are NOT puzzle awards
-     and are never doubled. */
-  const dbl = (bp.buffs && bp.buffs.doubleUntil > Date.now()) ? 2 : 1;
-  const amt = base > 0 ? Math.max(1, Math.round(effBase * sm * pm * dbl)) : 0;
-  const rec = { bp: amt, base, hardMult, streakMult: Math.round(sm * 100) / 100, premMult: pm, dblMult: dbl, revived, speedGated: gated, cashPremium: prem, at: Date.now() };
+  let hardMult = null, sm = 1, pm = 1, dbl = 1, amt;
+  if (archive) {
+    amt = base > 0 ? Math.floor(base * 0.25) : 0;
+  } else {
+    /* HARD bonus (owner tweak, 30 Dec 2026): Runner-Up is marked HARD,
+       so its base is multiplied by opts.hardMult (1.1) BEFORE the streak
+       and premium multipliers; the final award rounds as usual. The
+       speed gate overrides the bonus entirely (a gated run pays the
+       gate minimum — 0 for Runner-Up — with no hard component). */
+    hardMult = (!gated && opts.hardMult && base > 0) ? opts.hardMult : null;
+    const effBase = hardMult ? base * hardMult : base;
+    sm = streakMultOf(effectiveStreak(opts.streakId || gameId));
+    pm = prem ? 1.5 : 1;
+    /* Double Points Day Pass (Premium Store buff): while its 24h
+       window is live, every puzzle award is doubled — applied AFTER
+       the streak and premium multipliers, on the gated/revived base
+       alike (the pass doubles whatever the run earned). The flat
+       all-daily bonus and achievement grants are NOT puzzle awards
+       and are never doubled. */
+    dbl = (bp.buffs && bp.buffs.doubleUntil > Date.now()) ? 2 : 1;
+    amt = base > 0 ? Math.max(1, Math.round(effBase * sm * pm * dbl)) : 0;
+  }
+  const rec = { bp: amt, base, hardMult, streakMult: Math.round(sm * 100) / 100, premMult: pm, dblMult: dbl, revived, speedGated: gated, cashPremium: prem, archive, at: Date.now() };
   bp.awards[akey] = rec;
   bp.balance += amt; bp.totalEarned += amt;
   saveBP(bp);
@@ -402,8 +416,12 @@ function awardBP(gameId, date, opts) {
 function bpAwardFor(gameId, date) { return loadBP().awards[gameId + ":" + date] || null; }
 function bpLineHTML(gameId, date) {
   const rec = bpAwardFor(gameId, date);
-  if (!rec || (rec.bp <= 0 && !rec.speedGated)) return "";
-  let line = `+${rec.bp} BP <span class="bp-detail">(base ${rec.base}${rec.hardMult ? ` × hard ${rec.hardMult}` : ""} × streak ${rec.streakMult.toFixed(1)}${rec.premMult > 1 ? " × premium 1.5" : ""}${rec.dblMult > 1 ? " × double 2.0" : ""})</span>`;
+  if (!rec || (rec.bp <= 0 && !rec.speedGated && !(rec.archive && rec.base > 0))) return "";
+  /* Archive plays show the flat archive rate, not a multiplier
+     breakdown (none applied — economy rebalance, 31 Dec 2026). */
+  let line = rec.archive
+    ? `+${rec.bp} BP <span class="bp-detail">(archive rate)</span>`
+    : `+${rec.bp} BP <span class="bp-detail">(base ${rec.base}${rec.hardMult ? ` × hard ${rec.hardMult}` : ""} × streak ${rec.streakMult.toFixed(1)}${rec.premMult > 1 ? " × premium 1.5" : ""}${rec.dblMult > 1 ? " × double 2.0" : ""})</span>`;
   if (rec.revived) line += `<br><span class="bp-detail">Revive used — points halved.</span>`;
   if (rec.speedGated) line += `<br><span class="bp-detail">Solved very fast — minimum points awarded.</span>`;
   return `<p class="sub bp-line">🪙 ${line}</p>`;
@@ -412,10 +430,13 @@ function bpShareLine(gameId, date) {
   const rec = bpAwardFor(gameId, date);
   return rec && rec.bp > 0 ? `\nBP earned: ${rec.bp}` : "";
 }
-/* All-daily-games bonus: +50 BP, once per date, the first time every
-   daily game is finished for that date (Trade Tree joins the set on
-   Tuesdays only; Shot Chart counts its Easy mode). Flat 50 — no
-   multipliers, no revive halving. */
+/* All-daily-games bonus: +30 BP (was 50 — economy rebalance,
+   31 Dec 2026), once per date, the first time every daily game is
+   finished for that date (Trade Tree joins the set on Tuesdays only;
+   Shot Chart counts its Easy mode). Flat 30 — no multipliers, no
+   revive halving. TODAY ONLY: the bonus is a daily-completion prize,
+   so a past date assembled later through archive play never earns
+   it (archive results never count toward the bonus). */
 function dailyFinished(id, date) {
   if (id === "twin") {
     /* Twin play state is per mode since the MC/Hard split — a finish
@@ -431,13 +452,14 @@ function dailyFinished(id, date) {
   return !!gameState(id).results[date];
 }
 function checkDailyBonus(date) {
+  if (date !== todayKey()) return;
   const bp = loadBP();
   if (bp.bonus[date]) return;
   const ids = ["shotchart", "thatgame", "twin", "runnerup"];
   if (isTuesdayKey(date)) ids.push("tree");
   if (!ids.every(id => dailyFinished(id, date))) return;
   bp.bonus[date] = 1;
-  bp.balance += 50; bp.totalEarned += 50;
+  bp.balance += 30; bp.totalEarned += 30;
   saveBP(bp);
   renderBPPill();
 }
@@ -523,7 +545,7 @@ const ACHIEVEMENTS = [
   { id: "streak-7", name: "7-Day Streak", bp: 40, desc: "Reach a 7 streak in any one game (7 weeks for Trade Tree).",
     prog: () => { const s = loadState(); const m = Math.max(0, ...Object.values(s.games || {}).map(g => g.streak || 0)); return `${Math.min(m, 7)} / 7`; },
     done: () => { const s = loadState(); return Object.values(s.games || {}).some(g => (g.streak || 0) >= 7); } },
-  { id: "all-daily", name: "First Full House", bp: 25, desc: "Finish every daily game on one day (earns the +50 BP daily bonus too).",
+  { id: "all-daily", name: "First Full House", bp: 25, desc: "Finish every daily game on one day (earns the +30 BP daily bonus too).",
     prog: () => Object.keys(loadBP().bonus).length ? "Done" : "0 / 1 full days", done: () => Object.keys(loadBP().bonus).length >= 1 },
   { id: "solves-25", name: "25 Total Solves", bp: 40, desc: "Win 25 puzzles across all games.",
     prog: () => `${Math.min(countSolves(), 25)} / 25 solves`, done: () => countSolves() >= 25 },
@@ -674,33 +696,33 @@ function hasArchivePass() { return loadBP().perks.archivePassDate === todayKey()
 
 /* ---------- cosmetics ---------- */
 const COSMETICS = [
-  { id: "theme-neon", cat: "theme", key: "neon", name: "Neon Nights", kind: "App theme", price: 200, desc: "A neon-soaked night palette for the whole site." },
-  { id: "theme-hardwood", cat: "theme", key: "hardwood", name: "Hardwood", kind: "App theme", price: 200, desc: "Warm parquet tones — the light theme." },
-  { id: "share-gold", cat: "share", key: "gold", name: "Gold Card", kind: "Share-card theme", price: 300, desc: "Your share cards go gold." },
-  { id: "share-neon", cat: "share", key: "neon", name: "Neon Card", kind: "Share-card theme", price: 300, desc: "Your share cards go neon — deep-space dark with a cyan glow." },
-  { id: "flame-blue", cat: "flame", key: "blue", name: "Blue Flame", kind: "Flame style", price: 150, desc: "Streak flames burn blue (a CSS tint on the 🔥)." },
-  { id: "flame-gold", cat: "flame", key: "gold", name: "Gold Flame", kind: "Flame style", price: 250, desc: "Streak flames burn gold (a CSS tint on the 🔥)." },
-  { id: "court-frost", cat: "court", key: "frost", name: "Frost Court", kind: "Shot-chart court tint · Seasonal", price: 200, seasonal: true, desc: "An icy tint over the Shot Chart court. Summer Drop — on sale until 31 January." },
+  { id: "theme-neon", cat: "theme", key: "neon", name: "Neon Nights", kind: "App theme", price: 400, desc: "A neon-soaked night palette for the whole site." },
+  { id: "theme-hardwood", cat: "theme", key: "hardwood", name: "Hardwood", kind: "App theme", price: 400, desc: "Warm parquet tones — the light theme." },
+  { id: "share-gold", cat: "share", key: "gold", name: "Gold Card", kind: "Share-card theme", price: 600, desc: "Your share cards go gold." },
+  { id: "share-neon", cat: "share", key: "neon", name: "Neon Card", kind: "Share-card theme", price: 600, desc: "Your share cards go neon — deep-space dark with a cyan glow." },
+  { id: "flame-blue", cat: "flame", key: "blue", name: "Blue Flame", kind: "Flame style", price: 250, desc: "Streak flames burn blue (a CSS tint on the 🔥)." },
+  { id: "flame-gold", cat: "flame", key: "gold", name: "Gold Flame", kind: "Flame style", price: 450, desc: "Streak flames burn gold (a CSS tint on the 🔥)." },
+  { id: "court-frost", cat: "court", key: "frost", name: "Frost Court", kind: "Shot-chart court tint · Seasonal", price: 400, seasonal: true, desc: "An icy tint over the Shot Chart court. Summer Drop — on sale until 31 January." },
   /* Profile pictures (cat "pic"): emoji-based avatar art, variant is a
      CSS tint/composition on the 🏀 — no image files. The default
      picture (Classic Ball) and the default frame (Bronze Ring) are
      always owned and aren't listed here; equipped.pic/frame === null
      means the default. premiumFree items show a 0-BP Claim button
      while Premium is active and their normal BP price otherwise. */
-  { id: "pic-retro", cat: "pic", key: "retro", name: "Retro Ball", kind: "Profile picture", price: 150, desc: "A vintage tan-leather ball from the peach-basket era (a CSS tint on the 🏀)." },
-  { id: "pic-neon", cat: "pic", key: "neon", name: "Neon Ball", kind: "Profile picture", price: 200, desc: "A glowing neon ball for night games (a CSS tint on the 🏀)." },
-  { id: "pic-crown", cat: "pic", key: "crown", name: "Crown Ball", kind: "Profile picture", price: 300, premiumFree: true, desc: "The ball, crowned. FREE for Premium members." },
+  { id: "pic-retro", cat: "pic", key: "retro", name: "Retro Ball", kind: "Profile picture", price: 250, desc: "A vintage tan-leather ball from the peach-basket era (a CSS tint on the 🏀)." },
+  { id: "pic-neon", cat: "pic", key: "neon", name: "Neon Ball", kind: "Profile picture", price: 400, desc: "A glowing neon ball for night games (a CSS tint on the 🏀)." },
+  { id: "pic-crown", cat: "pic", key: "crown", name: "Crown Ball", kind: "Profile picture", price: 550, premiumFree: true, desc: "The ball, crowned. FREE for Premium members." },
   /* Profile frames (cat "frame"): CSS rings around the avatar. */
-  { id: "frame-silver", cat: "frame", key: "silver", name: "Silver Ring", kind: "Profile frame", price: 150, desc: "A clean silver ring around your avatar." },
-  { id: "frame-gold", cat: "frame", key: "gold", name: "Gold Ring", kind: "Profile frame", price: 250, premiumFree: true, desc: "A championship gold ring around your avatar. FREE for Premium members." },
-  { id: "frame-neon", cat: "frame", key: "neon", name: "Neon Glow", kind: "Profile frame", price: 300, desc: "A pulsing neon glow around your avatar." },
+  { id: "frame-silver", cat: "frame", key: "silver", name: "Silver Ring", kind: "Profile frame", price: 300, desc: "A clean silver ring around your avatar." },
+  { id: "frame-gold", cat: "frame", key: "gold", name: "Gold Ring", kind: "Profile frame", price: 450, premiumFree: true, desc: "A championship gold ring around your avatar. FREE for Premium members." },
+  { id: "frame-neon", cat: "frame", key: "neon", name: "Neon Glow", kind: "Profile frame", price: 600, desc: "A pulsing neon glow around your avatar." },
   /* Premium Store exclusives (premiumStore: true): listed ONLY in
      the Premium Store section of the Store page — never in the
      normal lists. Same buy/claim/equip machinery once Premium is
      active; non-premium players see them locked. */
-  { id: "pic-diamond", cat: "pic", key: "diamond", name: "Diamond Ball", kind: "Profile picture · Premium", price: 400, premiumStore: true, desc: "An ice-cold diamond ball (a CSS tint on the 🏀). Premium Store exclusive." },
+  { id: "pic-diamond", cat: "pic", key: "diamond", name: "Diamond Ball", kind: "Profile picture · Premium", price: 750, premiumStore: true, desc: "An ice-cold diamond ball (a CSS tint on the 🏀). Premium Store exclusive." },
   { id: "frame-aurora", cat: "frame", key: "aurora", name: "Aurora Ring", kind: "Profile frame · Premium", price: 300, premiumFree: true, premiumStore: true, desc: "A shimmering aurora ring around your avatar. FREE for Premium members." },
-  { id: "share-royal", cat: "share", key: "royal", name: "Royal Card", kind: "Share-card theme · Premium", price: 350, premiumStore: true, desc: "Your share cards go royal purple. Premium Store exclusive." },
+  { id: "share-royal", cat: "share", key: "royal", name: "Royal Card", kind: "Share-card theme · Premium", price: 650, premiumStore: true, desc: "Your share cards go royal purple. Premium Store exclusive." },
   /* Achievement reward (unlisted: true): never sold or listed in any
      store — granted by the Premium "Perfect Week" achievement and
      rendered as an equip row only once owned. */
@@ -709,9 +731,9 @@ const COSMETICS = [
      each ISO week; the rest are unbuyable and unlisted until their
      week comes around. They live in COSMETICS so the standard
      buy/equip handlers work on them. */
-  { id: "pic-frost", cat: "pic", key: "frost", name: "Frost Ball", kind: "Profile picture · Limited", price: 250, limited: true, desc: "An ice-cold ball (a CSS tint on the 🏀). Limited — this week only." },
-  { id: "frame-flame", cat: "frame", key: "flame", name: "Flame Ring", kind: "Profile frame · Limited", price: 250, limited: true, desc: "A burning orange ring around your avatar. Limited — this week only." },
-  { id: "pic-eclipse", cat: "pic", key: "eclipse", name: "Eclipse Ball", kind: "Profile picture · Limited", price: 250, limited: true, desc: "A blackout ball (a CSS tint on the 🏀). Limited — this week only." },
+  { id: "pic-frost", cat: "pic", key: "frost", name: "Frost Ball", kind: "Profile picture · Limited", price: 400, limited: true, desc: "An ice-cold ball (a CSS tint on the 🏀). Limited — this week only." },
+  { id: "frame-flame", cat: "frame", key: "flame", name: "Flame Ring", kind: "Profile frame · Limited", price: 400, limited: true, desc: "A burning orange ring around your avatar. Limited — this week only." },
+  { id: "pic-eclipse", cat: "pic", key: "eclipse", name: "Eclipse Ball", kind: "Profile picture · Limited", price: 400, limited: true, desc: "A blackout ball (a CSS tint on the 🏀). Limited — this week only." },
 ];
 const LIMITED_POOL = COSMETICS.filter(c => c.limited);
 /* ISO week number (Mon-start, first-Thursday rule) for the rotation. */
@@ -2998,16 +3020,16 @@ async function gameTree(date, archive) {
    No real money anywhere — points packs and Premium itself are
    displayed as "Coming at launch" (disabled). */
 const PERK_DEFS = [
-  { id: "hint", name: "Extra Hint", price: 40, icon: "💡", desc: "One extra hint in your wallet, on top of the refill cap. Refills never take it away.",
+  { id: "hint", name: "Extra Hint", price: 75, icon: "💡", desc: "One extra hint in your wallet, on top of the refill cap. Refills never take it away.",
     owned: () => { const c = currentWallet(); return c.purchased; }, ownedLabel: n => `${n} in wallet`,
     canBuy: () => true, buy: () => { const c = currentWallet(); c.w.purchased += 1; localStorage.setItem(WKEY, JSON.stringify(c.w)); mirrorWrite(); renderHintPill(); } },
-  { id: "revive", name: "Extra Revive", price: 60, icon: "🎟", desc: "A revive credit: on your next revive prompt it applies instantly — no simulated ad. Counts toward the usual per-game revive caps.",
+  { id: "revive", name: "Extra Revive", price: 120, icon: "🎟", desc: "A revive credit: on your next revive prompt it applies instantly — no simulated ad. Counts toward the usual per-game revive caps.",
     owned: () => reviveCreditCount(), ownedLabel: n => `${n} held`,
     canBuy: () => true, buy: () => { const bp = loadBP(); bp.perks.reviveCredits += 1; saveBP(bp); } },
-  { id: "freeze", name: "Streak Freeze", price: 100, icon: "❄️", desc: "Auto-consumed when you'd miss a day: your streak (2+) in that game survives the missed day. One freeze per missed day, per game. Max 2 held.",
+  { id: "freeze", name: "Streak Freeze", price: 200, icon: "❄️", desc: "Auto-consumed when you'd miss a day: your streak (2+) in that game survives the missed day. One freeze per missed day, per game. Max 2 held.",
     owned: () => loadBP().perks.freezes, ownedLabel: n => `${n} held`,
     canBuy: () => loadBP().perks.freezes < 2, buy: () => { const bp = loadBP(); bp.perks.freezes += 1; saveBP(bp); } },
-  { id: "archive", name: "Archive Day Pass", price: 80, icon: "🗂", desc: "Unlocks the full archive — every past puzzle — for the rest of today, no Premium needed.",
+  { id: "archive", name: "Archive Day Pass", price: 150, icon: "🗂", desc: "Unlocks the full archive — every past puzzle — for the rest of today, no Premium needed.",
     owned: () => hasArchivePass() ? 1 : 0, ownedLabel: () => hasArchivePass() ? "Active today" : "Not active",
     canBuy: () => !hasArchivePass(), buy: () => { const bp = loadBP(); bp.perks.archivePassDate = todayKey(); saveBP(bp); } },
 ];
@@ -3025,30 +3047,31 @@ function storeBuyBtn(label, price, balance, extraDisabled) {
    and premium-exclusive cosmetics. Buffs apply through the EXISTING
    systems: purchased-hint counter, revive credits, freeze inventory,
    and a timed doubleUntil the award pipeline reads.
-   Prices (premium-tier sinks, set at build): Double Points Pass
-   300 BP (a full day of doubled earnings is the strongest item in
-   the economy — priced like it), Hint Bundle 175 (5 hints; single
-   is 40, so the bundle saves 25), Revive Bundle 150 (3 credits;
-   single is 60, saves 30), Freeze Bundle 160 (2 freezes; single is
-   100, saves 40 — bundle pricing rewards the weekly rhythm).
+   Prices (premium-tier sinks; repriced in the 31 Dec 2026 economy
+   rebalance): Double Points Pass 500 BP (a full day of doubled
+   earnings is the strongest item in the economy — priced like it),
+   Hint Bundle 300 (5 hints; single is 75, so the bundle saves 75),
+   Revive Bundle 260 (3 credits; single is 120, saves 100), Freeze
+   Bundle 280 (2 freezes; single is 200, saves 120 — bundle pricing
+   rewards the weekly rhythm).
    COOLDOWNS (owner-approved split): bundles refresh 7 days after
    purchase; the Double Points Pass refreshes after 14 days. Per
    buff, from the purchase timestamp in bp.buffs.lastBuy. */
 const BUFF_DEFS = [
-  { id: "double", name: "Double Points Day Pass", icon: "✨", price: 300, cdDays: 14,
+  { id: "double", name: "Double Points Day Pass", icon: "✨", price: 500, cdDays: 14,
     desc: "×2 Ball Points on every puzzle award for 24 hours from purchase. The flat daily bonus and achievement grants are not doubled.",
     status: bp => (bp.buffs.doubleUntil > Date.now()) ? `<span class="buff-active">Active — doubles until ${new Date(bp.buffs.doubleUntil).toLocaleString()}</span>` : "Not active",
     apply: bp => { bp.buffs.doubleUntil = Date.now() + 86400000; } },
-  { id: "hints", name: "Hint Bundle", icon: "💡", price: 175, cdDays: 7,
-    desc: "Five purchased hints in your wallet (single hints are 40 BP each). Refills never take purchased hints away.",
+  { id: "hints", name: "Hint Bundle", icon: "💡", price: 300, cdDays: 7,
+    desc: "Five purchased hints in your wallet (single hints are 75 BP each). Refills never take purchased hints away.",
     status: () => `${currentWallet().purchased} purchased hints in wallet`,
     apply: () => { const c = currentWallet(); c.w.purchased += 5; localStorage.setItem(WKEY, JSON.stringify(c.w)); mirrorWrite(); renderHintPill(); } },
-  { id: "revives", name: "Revive Bundle", icon: "🎟", price: 150, cdDays: 7,
-    desc: "Three revive credits (single credits are 60 BP each) — each applies instantly on a revive prompt, no simulated ad.",
+  { id: "revives", name: "Revive Bundle", icon: "🎟", price: 260, cdDays: 7,
+    desc: "Three revive credits (single credits are 120 BP each) — each applies instantly on a revive prompt, no simulated ad.",
     status: () => `${reviveCreditCount()} credits held`,
     apply: bp => { bp.perks.reviveCredits += 3; } },
-  { id: "freezes", name: "Freeze Bundle", icon: "❄️", price: 160, cdDays: 7,
-    desc: "Two Streak Freezes (single freezes are 100 BP each). Premium stockpile: bundle buys may take you past the normal 2-held cap — the 7-day cooldown is the limit instead.",
+  { id: "freezes", name: "Freeze Bundle", icon: "❄️", price: 280, cdDays: 7,
+    desc: "Two Streak Freezes (single freezes are 200 BP each). Premium stockpile: bundle buys may take you past the normal 2-held cap — the 7-day cooldown is the limit instead.",
     status: () => `${loadBP().perks.freezes} freezes held`,
     apply: bp => { bp.perks.freezes += 2; } },
 ];
