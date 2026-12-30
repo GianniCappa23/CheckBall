@@ -42,7 +42,7 @@ button{font-family:var(--font);cursor:pointer}
 .brand-ball{flex:none;display:flex;align-items:center;justify-content:center;font-size:2.35rem;line-height:1}
 .brand-name{font-family:var(--font-display);font-weight:800;font-size:1.55rem;letter-spacing:.06em;white-space:nowrap;line-height:1}
 .brand-name em{font-style:normal;color:var(--orange)}
-.site-nav{display:flex;align-items:center;gap:8px;flex-wrap:nowrap;margin-left:auto;justify-content:flex-end;flex:1}
+.site-nav{display:flex;align-items:center;gap:8px;flex-wrap:nowrap;justify-content:flex-start;flex:1}
 .header-stats{display:flex;align-items:center;gap:8px;margin-left:auto;flex:none}
 .nav-link{color:var(--dim);font-weight:600;font-size:.95rem;white-space:nowrap;padding:6px 2px}
 .nav-link:hover{color:var(--chalk)}
@@ -63,16 +63,29 @@ button{font-family:var(--font);cursor:pointer}
      header — brand, the four nav links and all four pills (BP, Hints,
      Heat Check, Account) genuinely fit a 360–430px viewport instead
      of running off the right edge and dragging the page sideways.
-     Desktop rules above are untouched. */
-  .site-nav{gap:6px 8px;flex-wrap:wrap;flex:1 1 100%;margin-left:0}
-  .header-stats{gap:6px;flex-wrap:wrap;margin-left:0}
+     Round 3 (same day): the BP pill was STILL clipped at the left
+     edge. Root cause: this block never reset the base
+     justify-content:flex-end on .site-nav, and .header-stats kept its
+     base flex:none (flex-shrink:0) — so the pill row was sized to its
+     single-line max-content (~430px), wider than the nav's content
+     box; packed against the right edge, the overflow spilled past the
+     LEFT edge and overflow-x:clip cut the BP pill. Fix: the nav packs
+     from the left, and the pill row becomes a full-width row of the
+     nav (flex:1 1 100%, max-width:100%) — the same padded content box
+     as the links row above it — so its width IS the container width,
+     its internal wrap engages, and the first pill starts exactly at
+     the shared gutter. */
+  .site-nav{gap:6px 8px;flex-wrap:wrap;flex:1 1 100%;margin-left:0;justify-content:flex-start}
+  .header-stats{gap:6px;flex-wrap:wrap;margin-left:0;flex:1 1 100%;max-width:100%}
   .streak-pill{height:34px;padding:0 10px;gap:5px}
   .nav-link{font-size:.88rem}
-  /* Popouts anchor to the header itself on small screens and span
-     its full width — a pill that wrapped to the start of a row can
-     no longer push its bubble off either screen edge. */
-  .heat-wrap,.acct-wrap{position:static}
-  .heat-dropdown,.acct-dropdown{left:0;right:0;width:auto}
+  /* Header popouts are NOT handled here: at <=600px they become
+     centred modals — see the .pop-backdrop section after the base
+     popout rules. The anchoring rules that used to sit in this block
+     (wraps position:static, bubbles left:0/right:0) never took
+     effect: they were written BEFORE the base .heat-wrap /
+     .acct-dropdown rules in this file and lost the cascade at equal
+     specificity, which is why the Account bubble still clipped. */
 }
 @media(max-width:430px){
   /* Pills compact further on phones; labels stay (incl. Account). */
@@ -130,6 +143,7 @@ button{font-family:var(--font);cursor:pointer}
 .guess-dot.won{background:var(--green)}
 
 .court-wrap{background:#0e1420;border:1px solid var(--line);border-radius:12px;padding:8px}
+.chart-heading{font-weight:700;font-size:1rem;line-height:1.3;margin:0 0 8px;color:var(--chalk)}
 svg text{font-family:var(--font)}
 .hint-stack{display:grid;gap:8px;margin:14px 0}
 .hint-row{display:flex;gap:10px;align-items:baseline;background:var(--bg2);border:1px solid var(--line);
@@ -407,6 +421,32 @@ svg text{font-family:var(--font)}
   background:none;color:var(--chalk);font-size:.95rem;text-align:left;cursor:pointer;text-decoration:none}
 .acct-row:hover{background:var(--bg2)}
 button.acct-logout{color:var(--dim)}
+
+/* Mobile popout modals (owner, 31 Dec 2026): at phone widths the two
+   header popouts render as centred modal dialogs over a dimmed
+   backdrop instead of dropdown bubbles. This block MUST stay after
+   the base .heat-wrap / .acct-wrap / .heat-dropdown / .acct-dropdown
+   rules above — the previous attempt put the small-screen popout
+   rules in the early <=600px header block near the top of this file,
+   BEFORE those base rules, and at equal specificity the later base
+   rules silently overrode them: the wraps never became
+   position:static, the dropdown width never became auto, and the one
+   surviving declaration (left:0) left each panel over-constrained
+   against its wrap (left + fixed width + right:0 — right is ignored
+   in LTR), so the panel extended rightward from the Account button
+   and off the viewport. Desktop (>600px) is untouched: the backdrop
+   can never display there and the dropdowns keep their base rules. */
+.pop-backdrop{position:fixed;inset:0;background:rgba(3,5,9,.62);z-index:60;display:none}
+.pop-x{display:none}
+@media(max-width:600px){
+  .pop-backdrop:not(.hidden){display:block}
+  .heat-dropdown,.acct-dropdown{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);right:auto;
+    max-height:85vh;overflow-y:auto;z-index:90}
+  .heat-dropdown{width:min(92vw,440px)}
+  .acct-dropdown{width:min(92vw,360px)}
+  .pop-x{display:flex;position:absolute;top:8px;right:8px;width:32px;height:32px;align-items:center;justify-content:center;
+    background:var(--bg2);border:1px solid var(--line);border-radius:999px;color:var(--chalk);font-size:.95rem;line-height:1;cursor:pointer;z-index:2}
+}
 
 /* Avatars: emoji ball + CSS frame ring — no image files. Size classes
    set the box; av-frame-* classes paint the ring; av-pic-* / av-default*

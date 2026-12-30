@@ -125,6 +125,14 @@ function renderAcctDropdown() {
   const dd = $("#acctDropdown");
   if (dd) dd.innerHTML = accountDropdownHTML();
 }
+/* The backdrop only ever displays at <=600px (see the .pop-backdrop
+   section of style.css), where the popouts are centred modals; the
+   class toggling here is viewport-independent and harmless on
+   desktop, where the CSS keeps it display:none. */
+function syncPopBackdrop() {
+  const bd = $("#popBackdrop");
+  if (bd) bd.classList.toggle("hidden", !(heatOpen || acctOpen));
+}
 function setHeatOpen(open) {
   const dd = $("#heatDropdown"), btn = $("#heatBtn");
   if (!dd || !btn) return;
@@ -133,6 +141,7 @@ function setHeatOpen(open) {
   if (heatOpen) renderHeatDropdown();
   dd.classList.toggle("hidden", !heatOpen);
   btn.setAttribute("aria-expanded", String(heatOpen));
+  syncPopBackdrop();
 }
 function setAcctOpen(open) {
   const dd = $("#acctDropdown"), btn = $("#acctBtn");
@@ -142,6 +151,7 @@ function setAcctOpen(open) {
   if (acctOpen) renderAcctDropdown();
   dd.classList.toggle("hidden", !acctOpen);
   btn.setAttribute("aria-expanded", String(acctOpen));
+  syncPopBackdrop();
 }
 function closePopouts() { setHeatOpen(false); setAcctOpen(false); }
 function renderStreakPill() { if (heatOpen) renderHeatDropdown(); if (acctOpen) renderAcctDropdown(); }
@@ -182,7 +192,7 @@ function accountDropdownHTML() {
     </nav>`;
   if (isSignedIn()) {
     const p = accountProfile();
-    return `<div class="acct-head">
+    return `<button type="button" class="pop-x" data-close-popouts aria-label="Close">✕</button><div class="acct-head">
         ${avatarHTML("acct-avatar-lg")}
         <div class="acct-id"><div class="acct-name">${esc(p.name)}</div><div class="acct-email">${esc(p.email)}</div>
         <div class="acct-bp">🪙 ${bp.balance} BP</div></div>
@@ -191,7 +201,7 @@ function accountDropdownHTML() {
       ${links}
       <button type="button" class="acct-row acct-logout"><span aria-hidden="true">🚪</span> Log out</button>`;
   }
-  return `<div class="acct-head">
+  return `<button type="button" class="pop-x" data-close-popouts aria-label="Close">✕</button><div class="acct-head">
       ${avatarHTML("acct-avatar-lg")}
       <div class="acct-id"><div class="acct-name">Guest Player</div>
       <div class="acct-bp">🪙 ${bp.balance} BP</div></div>
@@ -1332,7 +1342,7 @@ function heatRowsHTML(key) {
   }).join("");
 }
 function heatDropdownHTML(key) {
-  return `<h3 class="heat-title"><span class="flame-ico" aria-hidden="true">🔥</span> Heat Check</h3>
+  return `<button type="button" class="pop-x" data-close-popouts aria-label="Close">✕</button><h3 class="heat-title"><span class="flame-ico" aria-hidden="true">🔥</span> Heat Check</h3>
     <p class="small" style="margin:0 0 8px">Your streak in each game multiplies the Ball Points it pays — +0.1× per day, up to 2.0×. Spend BP in the <a href="#/store" style="text-decoration:underline">Store</a>.</p>
     ${heatRowsHTML(key)}`;
 }
@@ -2340,10 +2350,15 @@ function chartSVG(series, isWP) {
   const path = series.map((p, i) => `${i ? "L" : "M"}${X(p[0]).toFixed(1)},${Y(p[1]).toFixed(1)}`).join(" ");
   const zero = isWP ? Y(50) : Y(0);
   /* Lead scale markers: ±10/±20 gridlines with labels on the margin
-     view (25/50/75 on the WP view); the zero/50 line is emphasised. */
+     view; the WP view carries the full 0–100% scale (0/25/75/100
+     labels). The mid line is labelled in plain words in both views —
+     "Tied" on the margin zero line, a dashed "50/50" line on the WP
+     view — so the current view is unmistakable inside the chart too,
+     not just from the heading above it (owner, 31 Dec 2026). */
   let grid = "";
   if (isWP) {
-    grid = [25, 75].map(v => `<line x1="${PAD}" y1="${Y(v)}" x2="${W - PAD}" y2="${Y(v)}" stroke="#1c2534" stroke-width="1"/><text x="${W - PAD - 26}" y="${Y(v) - 4}" fill="#5d6879" font-size="11">${v}%</text>`).join("");
+    grid = [25, 75].map(v => `<line x1="${PAD}" y1="${Y(v)}" x2="${W - PAD}" y2="${Y(v)}" stroke="#1c2534" stroke-width="1"/><text x="${W - PAD - 26}" y="${Y(v) - 4}" fill="#5d6879" font-size="11">${v}%</text>`).join("")
+      + `<text x="${W - PAD - 34}" y="${Y(100) + 13}" fill="#5d6879" font-size="11">100%</text><text x="${W - PAD - 20}" y="${Y(0) - 4}" fill="#5d6879" font-size="11">0%</text>`;
   } else {
     grid = [10, 20, 30].filter(v => v < maxV).map(v => [v, -v].map(sv =>
       `<line x1="${PAD}" y1="${Y(sv)}" x2="${W - PAD}" y2="${Y(sv)}" stroke="#1c2534" stroke-width="1"/><text x="${PAD + 3}" y="${Y(sv) - 4}" fill="#5d6879" font-size="11">${sv > 0 ? "+" + sv : sv}</text>`).join("")).join("");
@@ -2359,10 +2374,13 @@ function chartSVG(series, isWP) {
     const cx = X(Math.min((a + b) / 2, maxT));
     return `${line}<text x="${cx}" y="${H - 12}" fill="#5d6879" font-size="11" text-anchor="middle">${label}</text>`;
   }).join("");
+  const midLine = isWP
+    ? `<line x1="${PAD}" y1="${zero}" x2="${W - PAD}" y2="${zero}" stroke="#9aa5b5" stroke-width="2" stroke-dasharray="7 6"/><text x="${PAD + 3}" y="${zero - 5}" fill="#9aa5b5" font-size="11">50/50</text>`
+    : `<line x1="${PAD}" y1="${zero}" x2="${W - PAD}" y2="${zero}" stroke="#9aa5b5" stroke-width="2"/><text x="${PAD + 3}" y="${zero - 5}" fill="#9aa5b5" font-size="11">Tied</text>`;
   return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Game flow chart">
     ${grid}
     ${qLines}
-    <line x1="${PAD}" y1="${zero}" x2="${W - PAD}" y2="${zero}" stroke="#9aa5b5" stroke-width="2"/>
+    ${midLine}
     <path d="${path}" fill="none" stroke="#ff6b35" stroke-width="2.4"/>
     <text x="${PAD + 2}" y="${PAD + 12}" fill="#9aa5b5" font-size="12">${isWP ? "Home win probability %" : "Home team lead (points)"}</text>
   </svg>`;
@@ -2379,8 +2397,11 @@ async function gameThatGame(date, archive) {
      chart — see BUILD_LOG. */
   const scorerPortrait = pz.topScorer ? await portraitForName(pz.topScorer.name) : null;
   const MAX = 5;
-  /* Win probability is the DEFAULT chart view (owner, 30 Dec 2026);
-     the toggle still offers the margin curve. */
+  /* Win probability is the DEFAULT chart view (owner, 30 Dec 2026).
+     The view switch is a segmented control (Lead margin | Win
+     probability) with a plain-words heading above the chart (owner,
+     31 Dec 2026); showWP lives in this closure, so the chosen view
+     persists across re-renders for the whole game session. */
   let guesses = [], feedbacks = [], finished = false, won = false, showWP = true, facts = 0, hintsUsed = 0, legacySummary = null;
   let revivesUsed = 0, revivePending = false, adPhase = null;
   const play = getPlay("thatgame", date);
@@ -2563,10 +2584,13 @@ async function gameThatGame(date, archive) {
   function render(msg, cls) {
     view.innerHTML = gameShell(g, date, archive, `
       ${bubblesHTML()}
+      <p class="chart-heading" id="tgChartHeading">${showWP ? "Win probability — home team %" : "Lead margin — points, home team"}</p>
       <div class="court-wrap">${chartSVG(showWP ? pz.wp : pz.margin, showWP)}</div>
-      <div class="row-flex mt">
-        <button class="btn ghost" id="tgToggle">${showWP ? "Show margin curve" : "Show win probability"}</button>
-        <span class="small">Two anonymous teams. One unforgettable night.</span></div>
+      <div class="mode-tabs" id="tgViewTabs">
+        <button type="button" class="mode-tab ${showWP ? "" : "active"}" id="tgTabMargin">Lead margin</button>
+        <button type="button" class="mode-tab ${showWP ? "active" : ""}" id="tgTabWP">Win probability</button>
+      </div>
+      <div class="row-flex mt"><span class="small">Two anonymous teams. One unforgettable night.</span></div>
       ${guessDots(guesses.length, maxGuesses(), won)}
       ${!finished && !revivePending ? `
       <button type="button" class="guess-input picker-bar" id="tgPick" style="width:100%;text-align:left">🔍 Search the candidate games…</button>
@@ -2588,7 +2612,8 @@ async function gameThatGame(date, archive) {
       : `
       ${hintBarHTML("tgHint", "💡 Use hint — reveal a team", facts >= FACTS.length ? "Both team hints are already revealed." : "")}`}
     `);
-    $("#tgToggle").addEventListener("click", () => { showWP = !showWP; render(); });
+    $("#tgTabMargin").addEventListener("click", () => { if (showWP) { showWP = false; render(); } });
+    $("#tgTabWP").addEventListener("click", () => { if (!showWP) { showWP = true; render(); } });
     if (revivePending && !finished) wireRevivePrompt("tg", "thatgame", date,
       () => adPhase, v => { adPhase = v; }, () => render(),
       () => { revivesUsed++; revivePending = false; save(); render("Revived — one extra guess.", "good"); },
@@ -3444,11 +3469,15 @@ function renderAbout() {
   const acctBtn = $("#acctBtn"), acctDD = $("#acctDropdown");
   if (heatBtn && heatDD) {
     heatBtn.addEventListener("click", e => { e.stopPropagation(); setHeatOpen(!heatOpen); });
-    heatDD.addEventListener("click", e => { if (e.target.closest("a")) setHeatOpen(false); });
+    heatDD.addEventListener("click", e => {
+      if (e.target.closest("[data-close-popouts]")) { setHeatOpen(false); return; }
+      if (e.target.closest("a")) setHeatOpen(false);
+    });
   }
   if (acctBtn && acctDD) {
     acctBtn.addEventListener("click", e => { e.stopPropagation(); setAcctOpen(!acctOpen); });
     acctDD.addEventListener("click", e => {
+      if (e.target.closest("[data-close-popouts]")) { setAcctOpen(false); return; }
       if (e.target.closest(".acct-logout")) {
         /* stopPropagation: the re-render replaces the clicked button,
            so by the time the event reached the document handler its
@@ -3463,6 +3492,8 @@ function renderAbout() {
       if (e.target.closest("a")) setAcctOpen(false);
     });
   }
+  const popBd = $("#popBackdrop");
+  if (popBd) popBd.addEventListener("click", () => closePopouts());
   document.addEventListener("click", e => {
     if (heatOpen && !e.target.closest(".heat-wrap")) setHeatOpen(false);
     if (acctOpen && !e.target.closest(".acct-wrap")) setAcctOpen(false);
