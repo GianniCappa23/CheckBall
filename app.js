@@ -184,7 +184,7 @@ function accountDropdownHTML() {
       <div class="acct-stat"><b>${bp.totalEarned}</b><span>BP earned</span></div>
     </div>`;
   const links = `<nav class="acct-links">
-      <a class="acct-row" href="#/store?section=achievements"><span aria-hidden="true">🏆</span> My Achievements</a>
+      <a class="acct-row" href="#/achievements"><span aria-hidden="true">🏆</span> My Achievements</a>
       <a class="acct-row" href="#/store"><span aria-hidden="true">🛒</span> Store</a>
       <a class="acct-row" href="#/premium"><span aria-hidden="true">⭐</span> Premium</a>
       <a class="acct-row" href="#/archive"><span aria-hidden="true">🗂️</span> Archive</a>
@@ -1287,7 +1287,15 @@ async function route() {
     if (parts.length === 0) return renderHome();
     if (parts[0] === "game") return renderGame(parts[1], params);
     if (parts[0] === "archive") return renderArchive(parts[1]);
-    if (parts[0] === "store") return renderStore(params);
+    if (parts[0] === "store") {
+      /* Legacy deep link: Achievements moved to their own page
+         (31 Dec 2026) — #/store?section=achievements redirects
+         there instead of dead-ending on the tabbed Store. */
+      if (params.get("section") === "achievements") { location.hash = "#/achievements"; return; }
+      storeTab = "perks"; // a fresh Store visit opens on Perks; in-page tab switches re-render directly and keep the choice
+      return renderStore(params);
+    }
+    if (parts[0] === "achievements") return renderAchievements();
     if (parts[0] === "premium") return renderPremium();
     if (parts[0] === "about") return renderAbout();
     return renderHome();
@@ -3120,6 +3128,17 @@ function fmtCountdown(ms) {
   return `${Math.max(m, 1)}m`;
 }
 let storeTickTimer = null;
+/* Store tab state (31 Dec 2026 reorganisation): the Store is three
+   tabs — Perks / Cosmetics / Premium Store — with exactly one panel
+   visible. route() resets this to "perks" on a fresh Store visit;
+   buy/equip re-renders call renderStore() directly, so the player's
+   tab choice persists while they stay on the page. */
+let storeTab = "perks";
+const STORE_TABS = [
+  { id: "perks", label: "🎁 Perks" },
+  { id: "cosmetics", label: "🎨 Cosmetics" },
+  { id: "premium", label: "⭐ Premium Store" },
+];
 function renderStore(params) {
   checkAchievements();
   const bp = loadBP();
@@ -3203,28 +3222,31 @@ function renderStore(params) {
       <div class="store-buy">${action}</div></div>`;
   };
   const premCosRows = COSMETICS.filter(c => c.premiumStore).map(premCosRow).join("");
-  /* Achievements, three tiers. Locked tiers still list every
-     achievement (conditions visible) — the lock is on tracking. */
-  const achRow = (a, tierLocked, lockMsg) => {
-    const un = bp.achievements[a.id];
-    const grantName = a.grant ? ((COSMETICS.find(c => c.id === a.grant) || {}).name || "Cosmetic") : null;
-    const reward = (grantName ? grantName + " + " : "") + `+${a.bp} BP`;
-    return `<div class="store-item"><div class="store-main"><span class="store-icon">${un ? "🏆" : "🔒"}</span>
-      <div><div class="store-name">${esc(a.name)} — ${reward}</div><div class="small">${esc(a.desc)}</div>
-      <div class="small">${un ? "Unlocked ✓" : tierLocked ? lockMsg : "Progress: " + esc(a.prog())}</div></div></div></div>`;
-  };
-  const guestAchRows = ACHIEVEMENTS.map(a => achRow(a, false, "")).join("");
-  const acctTierLocked = !isSignedIn();
-  const acctAchRows = ACCOUNT_ACHIEVEMENTS.map(a => achRow(a, acctTierLocked, "Locked — sign in to unlock tracking")).join("");
-  const premTierLocked = !prem;
-  const premAchRows = PREMIUM_ACHIEVEMENTS.map(a => achRow(a, premTierLocked, "Locked — Premium members only")).join("");
+  /* Tabbed layout (31 Dec 2026): three panels, exactly one visible.
+     Every item lives in exactly one panel; all panels stay in the
+     DOM (inactive ones carry the hidden attribute) so buy/claim
+     bindings below are bound once, uniformly, after the render. */
+  const tabBar = `<div class="mode-tabs store-tabs" role="tablist" aria-label="Store sections">${STORE_TABS.map(t =>
+    `<button type="button" class="mode-tab ${storeTab === t.id ? "active" : ""}" role="tab" aria-selected="${storeTab === t.id}" data-store-tab="${t.id}">${t.label}</button>`).join("")}</div>`;
+  const panelAttrs = id => `class="store-panel" data-store-panel="${id}"${storeTab === id ? "" : " hidden"}`;
   view.innerHTML = `<a class="back-link" href="#/">← All games</a>
     ${toastHTML()}
     <div class="panel">
       <div class="game-head"><h2>🛒 Store</h2>
       <p>Your balance: <b>🪙 ${bal} BP</b> · Lifetime earned: ${bp.totalEarned} BP. Points are earned by finishing puzzles — streaks multiply them (see the Heat Check dropdown in the header). BP never buys anything with real-world value.</p></div>
+      ${tabBar}
+      <section ${panelAttrs("perks")}>
       <h3 class="store-h">Perks</h3>
       ${perkRows}
+      <h3 class="store-h">Coming at launch</h3>
+      <div class="store-item"><div class="store-main"><span class="store-icon">💳</span>
+        <div><div class="store-name">Points packs</div><div class="small">500 BP $2.99 · 1,200 BP $5.99 · 3,000 BP $11.99 (USD) — real-money packs switch on at launch, with accounts.</div></div></div>
+        <div class="store-buy"><button type="button" class="btn" disabled>Coming at launch</button></div></div>
+      <div class="store-item"><div class="store-main"><span class="store-icon">⭐</span>
+        <div><div class="store-name">CheckBall Premium</div><div class="small">US$4.99/mo or US$29.99/yr — or 3,000 BP for 30 days once accounts land. <a href="#/premium" style="text-decoration:underline">See what Premium includes</a>.</div></div></div>
+        <div class="store-buy"><button type="button" class="btn" disabled>Coming at launch</button></div></div>
+      </section>
+      <section ${panelAttrs("cosmetics")}>
       <h3 class="store-h">Limited — this week only</h3>
       <div data-limited="${lim.id}">${cosRow(lim)}</div>
       <h3 class="store-h">Profile pictures &amp; frames</h3>
@@ -3234,27 +3256,19 @@ function renderStore(params) {
       ${rewardRows}
       <h3 class="store-h">Cosmetics</h3>
       ${cosRows}
-      <h3 class="store-h">Coming at launch</h3>
-      <div class="store-item"><div class="store-main"><span class="store-icon">💳</span>
-        <div><div class="store-name">Points packs</div><div class="small">500 BP $2.99 · 1,200 BP $5.99 · 3,000 BP $11.99 (USD) — real-money packs switch on at launch, with accounts.</div></div></div>
-        <div class="store-buy"><button type="button" class="btn" disabled>Coming at launch</button></div></div>
-      <div class="store-item"><div class="store-main"><span class="store-icon">⭐</span>
-        <div><div class="store-name">CheckBall Premium</div><div class="small">US$4.99/mo or US$29.99/yr — or 3,000 BP for 30 days once accounts land. <a href="#/premium" style="text-decoration:underline">See what Premium includes</a>.</div></div></div>
-        <div class="store-buy"><button type="button" class="btn" disabled>Coming at launch</button></div></div>
+      </section>
+      <section ${panelAttrs("premium")}>
       <h3 class="store-h">⭐ Premium Store</h3>
       ${prem ? "" : `<div class="prem-lock">🔒 <b>Premium members only.</b> Buffs and exclusive cosmetics live here — window-shopping is free. <a href="#/premium">See what Premium includes</a>.</div>`}
       ${buffRows}
       ${premCosRows}
-      <h3 class="store-h" id="achievementsSection">Achievements</h3>
-      <h4 class="ach-tier">Guest achievements</h4>
-      ${guestAchRows}
-      <h4 class="ach-tier">Account achievements</h4>
-      ${acctTierLocked ? `<p class="small">🔒 Sign in to unlock this tier — accounts arrive at launch; tracking switches on when you sign in.</p>` : ""}
-      ${acctAchRows}
-      <h4 class="ach-tier">Premium achievements</h4>
-      ${premTierLocked ? `<p class="small">🔒 Premium members only — this tier tracks while Premium is active.</p>` : ""}
-      ${premAchRows}
+      </section>
     </div>`;
+  $$("[data-store-tab]").forEach(btn => btn.addEventListener("click", () => {
+    if (storeTab === btn.dataset.storeTab) return;
+    storeTab = btn.dataset.storeTab;
+    renderStore();
+  }));
   $$("[data-perk]").forEach(wrap => {
     const btn = wrap.querySelector("button");
     if (btn) btn.addEventListener("click", () => {
@@ -3371,13 +3385,46 @@ function renderStore(params) {
       });
     }, 20000);
   }
-  /* Deep link from the Account popout: #/store?section=achievements
-     lands on the Achievements section and scrolls it into view (the
-     scroll call is guarded — jsdom doesn't implement scrollIntoView). */
-  if (params && params.get("section") === "achievements") {
-    const el = $("#achievementsSection");
-    if (el && typeof el.scrollIntoView === "function") el.scrollIntoView({ block: "start" });
-  }
+}
+
+/* Achievements live on their own page since 31 Dec 2026 (the owner
+   didn't want them buried in the Store). Same three-tier display,
+   locked states and progress as the old Store section rendered —
+   only the address changed: #/achievements. */
+function renderAchievements() {
+  checkAchievements();
+  const bp = loadBP();
+  const prem = isPremium();
+  /* Locked tiers still list every achievement (conditions
+     visible) — the lock is on tracking. */
+  const achRow = (a, tierLocked, lockMsg) => {
+    const un = bp.achievements[a.id];
+    const grantName = a.grant ? ((COSMETICS.find(c => c.id === a.grant) || {}).name || "Cosmetic") : null;
+    const reward = (grantName ? grantName + " + " : "") + `+${a.bp} BP`;
+    return `<div class="store-item"><div class="store-main"><span class="store-icon">${un ? "🏆" : "🔒"}</span>
+      <div><div class="store-name">${esc(a.name)} — ${reward}</div><div class="small">${esc(a.desc)}</div>
+      <div class="small">${un ? "Unlocked ✓" : tierLocked ? lockMsg : "Progress: " + esc(a.prog())}</div></div></div></div>`;
+  };
+  const guestAchRows = ACHIEVEMENTS.map(a => achRow(a, false, "")).join("");
+  const acctTierLocked = !isSignedIn();
+  const acctAchRows = ACCOUNT_ACHIEVEMENTS.map(a => achRow(a, acctTierLocked, "Locked — sign in to unlock tracking")).join("");
+  const premTierLocked = !prem;
+  const premAchRows = PREMIUM_ACHIEVEMENTS.map(a => achRow(a, premTierLocked, "Locked — Premium members only")).join("");
+  const unlockedCount = ALL_ACHIEVEMENTS.filter(a => bp.achievements[a.id]).length;
+  view.innerHTML = `<a class="back-link" href="#/">← All games</a>
+    ${toastHTML()}
+    <div class="panel">
+      <div class="game-head"><h2 id="achievementsSection">🏆 Achievements</h2>
+      <p><b>${unlockedCount}/${ALL_ACHIEVEMENTS.length}</b> unlocked. Achievements pay out Ball Points the moment you earn them — Guest achievements track for everyone, Account achievements switch on when you sign in, and Premium achievements track while Premium is active.</p></div>
+      <h4 class="ach-tier">Guest achievements</h4>
+      ${guestAchRows}
+      <h4 class="ach-tier">Account achievements</h4>
+      ${acctTierLocked ? `<p class="small">🔒 Sign in to unlock this tier — accounts arrive at launch; tracking switches on when you sign in.</p>` : ""}
+      ${acctAchRows}
+      <h4 class="ach-tier">Premium achievements</h4>
+      ${premTierLocked ? `<p class="small">🔒 Premium members only — this tier tracks while Premium is active.</p>` : ""}
+      ${premAchRows}
+    </div>`;
 }
 
 function renderPremium() {

@@ -140,7 +140,7 @@ button{font-family:var(--font);cursor:pointer}
 .game-card h3{margin:8px 0 4px;font-family:var(--font-display);font-size:1.35rem;letter-spacing:.03em}
 .game-card p{margin:0;color:var(--dim);font-size:.92rem;line-height:1.45;max-width:88%}
 .gc-meta{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}
-.tag{font-size:.7rem;letter-spacing:.1em;text-transform:uppercase;border:1px solid var(--line);color:var(--dim);
+.tag{display:inline-flex;align-items:center;white-space:nowrap;flex:none;font-size:.7rem;letter-spacing:.1em;text-transform:uppercase;border:1px solid var(--line);color:var(--dim);
   border-radius:999px;padding:3px 9px}
 .tag.hot{color:var(--orange);border-color:var(--orange-d)}
 .tag.done{color:var(--green);border-color:#1f5136}
@@ -506,7 +506,10 @@ button.acct-logout{color:var(--dim)}
 .av-pic-neon .av-ball{filter:hue-rotate(265deg) saturate(3) drop-shadow(0 0 5px rgba(190,90,255,.8))}
 .av-pic-frost .av-ball{filter:hue-rotate(185deg) saturate(1.6) brightness(1.16)}
 .av-pic-eclipse .av-ball{filter:brightness(.5) contrast(1.3) saturate(.55)}
-.av-crown{position:absolute;top:-.48em;right:-.34em;font-size:.55em;transform:rotate(18deg)}
+/* Crown sits ON the ball: centred over the top of the glyph, inside
+   the avatar circle (31 Dec 2026 — it previously hung off the
+   top-right corner, half outside the ring). */
+.av-crown{position:absolute;left:50%;top:-.05em;transform:translateX(-50%) rotate(8deg);font-size:.55em;line-height:1;pointer-events:none}
 .heat-title{font-family:var(--font-display);font-size:1.3rem;margin:0 0 6px;letter-spacing:.02em}
 .heat-row{display:flex;align-items:center;gap:12px;padding:9px 6px;border-top:1px solid var(--line);color:var(--chalk);flex-wrap:wrap}
 .heat-row:hover{background:var(--bg2)}
@@ -516,17 +519,34 @@ button.acct-logout{color:var(--dim)}
 .heat-status{color:var(--dim);font-size:.88rem;margin-left:auto}
 
 .store-h{font-family:var(--font-display);font-size:1.25rem;margin:22px 0 8px;letter-spacing:.02em}
+.store-tabs{flex-wrap:wrap;margin-top:4px}
+.store-tabs .mode-tab{flex:1 1 auto;text-align:center;min-width:0}
+.store-panel[hidden]{display:none}
 .ach-tier{font-family:var(--font-display);font-size:1.05rem;margin:16px 0 6px;letter-spacing:.02em;color:var(--chalk)}
 .prem-lock{background:#241a02;border:1px solid var(--gold);border-radius:10px;padding:10px 14px;font-size:.95rem;margin:0 0 12px}
 .prem-lock a{text-decoration:underline}
-.buff-cd{color:var(--gold);font-weight:700;font-size:.92rem;white-space:nowrap}
+.buff-cd{color:var(--gold);font-weight:700;font-size:.92rem}
 .buff-active{color:var(--green);font-weight:700}
-.store-item{display:flex;align-items:center;justify-content:space-between;gap:14px;background:var(--bg2);
+/* Store item cards (layout audited 31 Dec 2026): icon + text block
+   on the left, action block on the right on wide screens; the text
+   chain carries min-width:0 all the way down so descriptions wrap
+   instead of pushing the card wide, the name row is a wrapping flex
+   so the category tag moves as ONE unit, and on phone widths the
+   action row stacks full-width under the text — status text
+   ("Equipped ✓", "Need X more BP") always lands in that row, never
+   floating mid-card, and helper text wraps inside it. */
+.store-item{display:flex;align-items:flex-start;justify-content:space-between;gap:10px 14px;background:var(--bg2);
   border:1px solid var(--line);border-radius:12px;padding:13px 15px;margin-bottom:9px;flex-wrap:wrap}
-.store-main{display:flex;gap:13px;align-items:flex-start;flex:1;min-width:230px}
-.store-icon{font-size:1.5rem;line-height:1.2}
-.store-name{font-weight:800;font-size:1.02rem}
-.store-buy{display:flex;align-items:center;gap:9px;flex:none;flex-wrap:wrap}
+.store-main{display:flex;gap:13px;align-items:flex-start;flex:1 1 240px;min-width:0}
+.store-main>div{min-width:0}
+.store-icon{font-size:1.5rem;line-height:1.2;flex:none}
+.store-name{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;font-weight:800;font-size:1.02rem}
+.store-buy{display:flex;align-items:center;gap:9px;flex:0 1 auto;flex-wrap:wrap;margin-left:auto;min-width:0;max-width:100%}
+.store-buy .btn{max-width:100%}
+.store-buy .small{min-width:0}
+@media (max-width:600px){
+  .store-buy{flex:1 1 100%;margin-left:0}
+}
 
 /* Cosmetics: flame tints are CSS filters over the 🔥 glyph (the glyph
    itself never changes), applied wherever the flame is wrapped in
