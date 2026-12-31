@@ -136,3 +136,5 @@ Paste the updated `worker.js` into the Worker editor and **Deploy**.
    in Stripe and confirm it flips to `false`.
 3. Worker logs (dashboard → Worker → **Logs**) show every event and any
    "no pack mapping" / handler errors.
+
+Deployed via Cloudflare Workers Builds (Git-connected 1 Jan 2027).
