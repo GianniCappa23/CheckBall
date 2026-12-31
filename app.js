@@ -230,7 +230,7 @@ function accountDropdownHTML() {
     return `<button type="button" class="pop-x" data-close-popouts aria-label="Close">✕</button><div class="acct-head">
         ${avatarHTML("acct-avatar-lg")}
         <div class="acct-id"><div class="acct-name">${esc(p.name)}</div><div class="acct-email">${esc(p.email)}</div>
-        <div class="acct-bp">🪙 ${bp.balance} BP</div></div>
+        <div class="acct-bp">🪙 ${bp.balance} BP</div>${isPremium() ? `<div class="acct-bp acct-premium">⭐ Premium — via ${esc(premiumSourceLabel())}</div>` : ""}</div>
       </div>
       ${stats}
       ${links}
@@ -240,7 +240,7 @@ function accountDropdownHTML() {
   return `<button type="button" class="pop-x" data-close-popouts aria-label="Close">✕</button><div class="acct-head">
       ${avatarHTML("acct-avatar-lg")}
       <div class="acct-id"><div class="acct-name">Guest Player</div>
-      <div class="acct-bp">🪙 ${bp.balance} BP</div></div>
+      <div class="acct-bp">🪙 ${bp.balance} BP</div>${isPremium() ? `<div class="acct-bp acct-premium">⭐ Premium — via ${esc(premiumSourceLabel())}</div>` : ""}</div>
     </div>
     <div class="acct-actions">
       <button type="button" class="btn acct-signin">Sign in</button>
@@ -250,9 +250,85 @@ function accountDropdownHTML() {
     ${stats}
     ${links}`;
 }
-function isPremium() {
+/* ================= PAYMENTS (Phase 2 — Stripe Payment Links) =================
+   LIVE since 31 Dec 2026: the five Payment Link URLs below are the
+   real ones from the live Stripe account (PAYMENTS_LIVE.md). If a
+   slot ever reads "PAYMENT_LINK_NOT_SET", its buttons keep the
+   old disabled "Coming at launch" behaviour — nothing links
+   nowhere. Signed-in buyers are sent to the link with
+   ?client_reference_id=<Firebase uid>&prefilled_email=<email>
+   appended; the webhook worker (../worker/) reads
+   client_reference_id to credit the right account. Guests never
+   reach a link: they are routed to sign-in first, so a payment can
+   never land on nobody's account. Prices (POINTS_DESIGN.md,
+   locked): Premium US$2.99/mo / US$19.99/yr; packs 500 BP $2.99 ·
+   1,200 BP $5.99 · 3,000 BP $11.99, all USD. */
+const PAYMENTS = {
+  PREMIUM_MONTHLY: "https://buy.stripe.com/00w7sK9mCapl6W9fXZc3m00",
+  PREMIUM_YEARLY: "https://buy.stripe.com/eVq8w06aq551dkx135c3m01",
+  PACK_500: "https://buy.stripe.com/aFa4gydCSfJF4018vxc3m02",
+  PACK_1200: "https://buy.stripe.com/00wbJ0fL0apl1BP7rtc3m03",
+  PACK_3000: "https://buy.stripe.com/6oU00igP400L80d7rtc3m04"
+};
+window.PAYMENTS = PAYMENTS; // e2e seam: tests swap in dummy links to exercise the wiring
+function paymentLink(key) {
+  const u = PAYMENTS[key];
+  return (typeof u === "string" && u && u !== "PAYMENT_LINK_NOT_SET") ? u : null;
+}
+function paymentUrl(key) {
+  const base = paymentLink(key);
+  if (!base) return null;
+  const uid = (typeof cbUser !== "undefined" && cbUser && cbUser.uid) || "";
+  const email = (window.__cbProfile && window.__cbProfile.email) || "";
+  const sep = base.indexOf("?") >= 0 ? "&" : "?";
+  return base + sep + "client_reference_id=" + encodeURIComponent(uid) + "&prefilled_email=" + encodeURIComponent(email);
+}
+/* The buy control for one PAYMENTS slot, in three states:
+   link unset → disabled "Coming at launch"; signed in → a real
+   anchor carrying uid+email; guest → a button that routes to
+   sign-in, with the reason printed under it. */
+function payControlHTML(key, label) {
+  if (!paymentLink(key)) return `<button type="button" class="btn" disabled>Coming at launch</button>`;
+  if (isSignedIn()) return `<a class="btn" href="${esc(paymentUrl(key))}">${label}</a>`;
+  return `<button type="button" class="btn" data-pay-signin="${key}">${label}</button>`;
+}
+function payGuestNoteHTML(key, what) {
+  if (!paymentLink(key) || isSignedIn()) return "";
+  return `<p class="small">Sign in first so your ${what || "premium lands"} on your account.</p>`;
+}
+function wirePaySigninButtons() {
+  $$("[data-pay-signin]").forEach(btn => btn.addEventListener("click", () => {
+    if (typeof cbAuth !== "undefined" && cbAuth) cbSignIn();
+    else setAcctOpen(true); // no Firebase (offline): the popout carries the sign-in buttons
+  }));
+}
+
+/* ---------- premium state (Phase 2 merge) ----------
+   Three sources, in priority order:
+   · "stripe" — the cloud doc's premium field, written ONLY by the
+     Stripe webhook worker (../worker/). CASH premium: includes
+     the +50% BP boost.
+   · "bp" — BP-redeemed premium, stored locally in the BP store
+     (bp.premium.until, set by the 3,000 BP redemption path).
+     Premium benefits apply, but NOT the +50% boost (design doc).
+   · "preview" — the ?premium=1 simulation from Phase 1; counts as
+     cash premium, exactly as it always has.
+   isPremium() = any source active. premiumBoostActive() = the
+   narrower cash-only test the earn engine must use. */
+let cbCloudPremium = null; // { active, source, since } adopted from the cloud doc; worker-owned, never written by the client
+function premiumState() {
+  if (cbCloudPremium && cbCloudPremium.active) return { active: true, source: "stripe" };
+  const bp = loadBP();
+  if (bp.premium && bp.premium.until > Date.now()) return { active: true, source: bp.premium.source || "bp" };
   const q = (location.hash.split("?")[1] || "") + "&" + (location.search || "");
-  return new URLSearchParams(q).get("premium") === "1";
+  if (new URLSearchParams(q).get("premium") === "1") return { active: true, source: "preview" };
+  return { active: false, source: null };
+}
+function isPremium() { return premiumState().active; }
+function premiumBoostActive() { const s = premiumState(); return s.active && s.source !== "bp"; }
+function premiumSourceLabel() {
+  const s = premiumState();
+  return s.source === "stripe" ? "Stripe" : s.source === "bp" ? "Ball Points" : s.source === "preview" ? "Preview" : null;
 }
 
 /* ================= FIREBASE ACCOUNTS (Phase 1.5) =================
@@ -328,6 +404,7 @@ function cbOnAuthState(user) {
     window.__cbSignedIn = false;
     delete window.__cbProfile;
     cbAdoptedUid = null;
+    cbCloudPremium = null; // Stripe premium belongs to the signed-in account; never leaks into guest play
     renderAccountAvatar();
     if (acctOpen) renderAcctDropdown();
   }
@@ -366,7 +443,10 @@ function cbSignOut() {
    state stores as JSON-shaped fields: { bp, state, hints, revives,
    updatedAt }. Local storage remains the working copy and the
    offline cache; the cloud is the cross-device master for signed-in
-   players.
+   players. Phase 2 adds ONE more field the client never writes:
+   premium (+ stripeCustomerId / stripeSubscriptionId), owned by
+   the Stripe webhook worker — client saves use merge so they can
+   never clobber it, and adoption reads it into cbCloudPremium.
    MERGE RULE (sign-in adoption): if a cloud doc exists —
    · BP store: the side with the HIGHER balance is the base (ties go
      to the cloud). Ledger maps (awards, bonus, opens, achievements,
@@ -442,6 +522,13 @@ async function cbCloudAdopt() {
     const snap = doc ? await doc.get() : null;
     if (snap && snap.exists) {
       const cloud = snap.data() || {};
+      /* The premium field is worker-owned (the Stripe webhook is
+         the only writer); the client adopts it verbatim into
+         cbCloudPremium, where premiumState() reads it. It is
+         deliberately NOT part of cbCloudSnapshot: write-through
+         saves with merge, so the worker's field is never
+         overwritten by a client save. */
+      cbCloudPremium = (cloud.premium && typeof cloud.premium === "object") ? cloud.premium : null;
       const mergedBP = cbMergeBP(loadBP(), cloud.bp);
       localStorage.setItem(BPKEY, JSON.stringify(mergedBP));
       saveBP(loadBP()); // normalise through the usual defaults-merge + mirrors
@@ -476,9 +563,16 @@ function cbCloudSaveNow() {
   const doc = cbUserDoc();
   if (!doc) return Promise.resolve();
   try {
-    const p = doc.set(cbCloudSnapshot());
+    /* merge: true — the snapshot carries only client-owned fields
+       (bp, state, hints, revives, updatedAt). A top-level merge
+       replaces exactly those fields and leaves the worker-owned
+       premium field (and the Stripe ids the worker stores) intact. */
+    const p = doc.set(cbCloudSnapshot(), { merge: true });
     return (p && p.catch) ? p.catch(() => {}) : Promise.resolve();
-  } catch (e) { return Promise.resolve(); }
+  } catch (e) {
+    try { const p2 = doc.set(cbCloudSnapshot()); return (p2 && p2.catch) ? p2.catch(() => {}) : Promise.resolve(); }
+    catch (e2) { return Promise.resolve(); }
+  }
 }
 
 /* ---------- delete my account ----------
@@ -517,6 +611,7 @@ async function cbDeleteAccount() {
   try { if (cbAuth) await cbAuth.signOut(); } catch (e) {}
   cbUser = null;
   cbAdoptedUid = null;
+  cbCloudPremium = null;
   window.__cbSignedIn = false;
   delete window.__cbProfile;
   cbDeleting = false;
@@ -578,6 +673,12 @@ function defaultBP() {
     buffs: { doubleUntil: 0, lastBuy: {} },
     stats: { premStoreBuys: 0 },
     account: { since: 0 },
+    /* BP-redeemed Premium (Phase 2): until = epoch ms the redeemed
+       month runs to, source = "bp". Set by the 3,000 BP redemption
+       path; premiumState() reads it. Cash (Stripe) premium does NOT
+       live here — it lives in the cloud doc's worker-owned premium
+       field and reaches the client as cbCloudPremium. */
+    premium: { until: 0, source: null },
     cosmetics: { owned: [], equipped: { theme: null, share: null, flame: null, court: null, pic: null, frame: null } } };
 }
 function loadBP() {
@@ -597,6 +698,7 @@ function loadBP() {
   bp.buffs.lastBuy = Object.assign({}, (bp.buffs || {}).lastBuy || {});
   bp.stats = Object.assign({}, d.stats, bp.stats || {});
   bp.account = Object.assign({}, d.account, bp.account || {});
+  bp.premium = Object.assign({}, d.premium, bp.premium || {});
   bp.cosmetics = Object.assign({}, d.cosmetics, bp.cosmetics || {});
   bp.cosmetics.equipped = Object.assign({}, d.cosmetics.equipped, (bp.cosmetics || {}).equipped || {});
   return bp;
@@ -704,10 +806,12 @@ function markOpened(id, date) {
    revived, streakId }. Pipeline: speed gate (an implausibly fast
    finish drops the base to the game's minimum tier) → revive halving
    (floor) → × streak multiplier (that game's post-completion streak)
-   → × 1.5 premium boost (Phase 1 premium is the ?premium=1 simulation
-   and counts as cash premium; the record carries cashPremium so
-   Phase 2 can split redeemed premium out). Rounded to whole BP,
-   minimum 1 whenever the base is positive.
+   → × 1.5 premium boost (CASH premium only: Stripe or the
+   ?premium=1 preview simulation. BP-redeemed premium is active
+   premium WITHOUT the boost — premiumBoostActive() makes the
+   split, and the record's cashPremium flag carries which kind
+   paid). Rounded to whole BP, minimum 1 whenever the base is
+   positive.
    ARCHIVE RATE (economy rebalance, 31 Dec 2026): a play whose puzzle
    date is in the past pays a flat 25% of the adjusted base instead —
    floor(base × 0.25) after the gate/revive adjustments, with NO hard
@@ -729,7 +833,7 @@ function awardBP(gameId, date, opts) {
   let revived = false;
   if (!gated && opts.revived && base > 0) { base = Math.floor(base / 2); revived = true; }
   const archive = date < todayKey();
-  const prem = isPremium();
+  const prem = premiumBoostActive();
   let hardMult = null, sm = 1, pm = 1, dbl = 1, amt;
   if (archive) {
     amt = base > 0 ? Math.floor(base * 0.25) : 0;
@@ -1660,6 +1764,7 @@ async function route() {
     }
     if (parts[0] === "achievements") return renderAchievements();
     if (parts[0] === "premium") return renderPremium();
+    if (parts[0] === "premium-success") return renderPremiumSuccess();
     if (parts[0] === "about") return renderAbout();
     if (parts[0] === "privacy") return renderPrivacy();
     return renderHome();
@@ -3602,13 +3707,15 @@ function renderStore(params) {
       <section ${panelAttrs("perks")}>
       <h3 class="store-h">Perks</h3>
       ${perkRows}
-      <h3 class="store-h">Coming at launch</h3>
+      <h3 class="store-h">Points packs &amp; Premium</h3>
+      ${[["PACK_500", "500", 2.99], ["PACK_1200", "1,200", 5.99], ["PACK_3000", "3,000", 11.99]].map(([key, amt, price]) => `
       <div class="store-item"><div class="store-main"><span class="store-icon">💳</span>
-        <div><div class="store-name">Points packs</div><div class="small">500 BP $2.99${priceApprox(2.99)} · 1,200 BP $5.99${priceApprox(5.99)} · 3,000 BP $11.99${priceApprox(11.99)} (USD) — real-money packs switch on at launch, with accounts.</div></div></div>
-        <div class="store-buy"><button type="button" class="btn" disabled>Coming at launch</button></div></div>
+        <div><div class="store-name">${amt} BP pack</div><div class="small">${amt} Ball Points — $${price.toFixed(2)}${priceApprox(price)} (USD). Credited to your account automatically once Stripe confirms the payment.</div></div></div>
+        <div class="store-buy">${payControlHTML(key, "Buy")}</div></div>`).join("")}
+      ${payGuestNoteHTML("PACK_500", "points land")}
       <div class="store-item"><div class="store-main"><span class="store-icon">⭐</span>
         <div><div class="store-name">CheckBall Premium</div><div class="small">US$2.99/mo${priceApprox(2.99)} or US$19.99/yr${priceApprox(19.99)} — or 3,000 BP for 30 days once accounts land. <a href="#/premium" style="text-decoration:underline">See what Premium includes</a>.</div></div></div>
-        <div class="store-buy"><button type="button" class="btn" disabled>Coming at launch</button></div></div>
+        <div class="store-buy">${paymentLink("PREMIUM_MONTHLY") ? `<a class="btn" href="#/premium">Get Premium</a>` : `<button type="button" class="btn" disabled>Coming at launch</button>`}</div></div>
       </section>
       <section ${panelAttrs("cosmetics")}>
       <h3 class="store-h">Limited — this week only</h3>
@@ -3734,6 +3841,7 @@ function renderStore(params) {
     applyCosmetics();
     renderStore();
   }));
+  wirePaySigninButtons(); // guest pack buttons route to sign-in (no-op when links unset / signed in)
   /* Buff cooldown countdowns tick while the Store is open (every
      20s — the display granularity is minutes). The timer kills
      itself as soon as no countdown element is in the document, so
@@ -3792,9 +3900,13 @@ function renderAchievements() {
 }
 
 function renderPremium() {
+  const linksLive = !!paymentLink("PREMIUM_MONTHLY") || !!paymentLink("PREMIUM_YEARLY");
+  const state = premiumState();
   view.innerHTML = `<a class="back-link" href="#/">← All games</a>
   <div class="panel"><h2 style="margin-top:0">⭐ CheckBall Premium</h2>
-  <p class="small">Premium switches on at launch, with accounts and payments. Until then this page is the full menu — and during this local preview you can simulate Premium by adding <b>?premium=1</b> to the URL.</p>
+  ${state.active ? `<p class="small">⭐ <b>Premium is active</b> on this account — via ${esc(premiumSourceLabel())}.${state.source === "bp" ? " Redeemed Premium includes every perk except the +50% points boost." : ""}</p>`
+    : linksLive ? `<p class="small">Premium is live — pick a plan below and check out with Stripe. Your premium switches on automatically the moment the payment lands.</p>`
+    : `<p class="small">Premium switches on at launch, with accounts and payments. Until then this page is the full menu — and during this local preview you can simulate Premium by adding <b>?premium=1</b> to the URL.</p>`}
   <div class="hint-stack">
     <div class="hint-row"><span class="hint-k">No ads</span><span>An ad-free site at launch.</span></div>
     <div class="hint-row"><span class="hint-k">Hints</span><span>3 fresh hints <b>every day</b> (free players: 3, refilled every two weeks).</span></div>
@@ -3807,8 +3919,25 @@ function renderPremium() {
   </div>
   <p class="small"><b>US$2.99/month${priceApprox(2.99)}</b> or <b>US$19.99/year${priceApprox(19.99)}</b>. Or redeem <b>3,000 BP</b> for 30 days (once per 90 days, no points boost on redeemed months) once accounts land.</p>
   <p class="small">Prices in US dollars; local equivalents are approximate — exact local pricing arrives at checkout at launch.</p>
-  <div class="row-flex"><button type="button" class="btn" disabled>Coming at launch</button>
-  <a class="btn ghost" href="#/store">Earn BP in the Store</a></div></div>`;
+  <div class="row-flex">${payControlHTML("PREMIUM_MONTHLY", "Subscribe — Monthly")}
+  ${payControlHTML("PREMIUM_YEARLY", "Subscribe — Yearly")}
+  <a class="btn ghost" href="#/store">Earn BP in the Store</a></div>
+  ${payGuestNoteHTML("PREMIUM_MONTHLY")}
+  </div>`;
+  wirePaySigninButtons();
+}
+
+/* Post-checkout landing (Stripe Payment Links redirect here).
+   The webhook worker applies premium / BP server-side, usually
+   within seconds; this page sets expectations honestly instead of
+   pretending the client can see the payment. */
+function renderPremiumSuccess() {
+  view.innerHTML = `<a class="back-link" href="#/">← All games</a>
+  <div class="panel"><h2 style="margin-top:0">🎉 Payment received — thank you!</h2>
+  <p>Your payment is in. Premium (or your Ball Points) lands on your account <b>within a minute or two</b> — it's applied server-side the moment Stripe confirms the payment.</p>
+  <p class="small">Don't see it yet? Pull to refresh, or sign out and back in — signing in re-syncs your account from the cloud, which is where the update lands. If it's still missing after a few minutes, check the email Stripe sent you is the one on your CheckBall account.</p>
+  <div class="row-flex"><a class="btn" href="#/">Back to today's games</a>
+  <a class="btn ghost" href="#/premium">See your Premium</a></div></div>`;
 }
 
 /* ================= ARCHIVE & ABOUT ================= */
