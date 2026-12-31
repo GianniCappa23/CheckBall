@@ -6,6 +6,37 @@ const $ = (s, el) => (el || document).querySelector(s);
 const $$ = (s, el) => Array.from((el || document).querySelectorAll(s));
 const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 
+/* ---------- regional price display (display-only, Dec 2026) ----------
+   Cash prices are denominated in USD. For a visitor whose browser
+   reports a different currency we append an approximate local
+   equivalent, e.g. "US$2.99 · ≈ A$4.55". The rates below are a small
+   static table — display approximations as of Dec 2026, NOT live FX;
+   exact local pricing is set at checkout at launch. Any failure (Intl
+   missing, unknown currency) silently falls back to the USD price
+   alone. Test seam: window.__cbCurrency overrides detection. */
+const USD_DISPLAY_RATES = { AUD: 1.52, EUR: 0.92, GBP: 0.79, CAD: 1.36, NZD: 1.64, JPY: 149, INR: 83 }; // display approximations as of Dec 2026
+const LOCALE_TO_CURRENCY = { "en-au": "AUD", "en-nz": "NZD", "en-gb": "GBP", "en-ca": "CAD", "en-in": "INR", "ja-jp": "JPY", "ja": "JPY", "de": "EUR", "fr": "EUR", "es": "EUR", "it": "EUR", "nl": "EUR", "pt": "EUR" };
+function visitorCurrency() {
+  try {
+    if (typeof window !== "undefined" && window.__cbCurrency) return String(window.__cbCurrency).toUpperCase();
+    const c = Intl.NumberFormat().resolvedOptions().currency;
+    if (c) return String(c).toUpperCase();
+  } catch (e) { /* fall through to the locale map */ }
+  try {
+    const loc = String((typeof navigator !== "undefined" && navigator.language) || "").toLowerCase();
+    return LOCALE_TO_CURRENCY[loc] || LOCALE_TO_CURRENCY[loc.split("-")[0]] || "USD";
+  } catch (e) { return "USD"; }
+}
+function priceApprox(usd) {
+  try {
+    const cur = visitorCurrency();
+    if (!cur || cur === "USD" || !(cur in USD_DISPLAY_RATES)) return "";
+    const dec = (cur === "JPY" || cur === "INR") ? 0 : 2;
+    const fmt = new Intl.NumberFormat(undefined, { style: "currency", currency: cur, minimumFractionDigits: dec, maximumFractionDigits: dec }).format(usd * USD_DISPLAY_RATES[cur]);
+    return ` · ≈ ${fmt}`;
+  } catch (e) { return ""; }
+}
+
 const DATA = {};
 async function loadData(name) {
   if (DATA[name]) return DATA[name];
@@ -3240,10 +3271,10 @@ function renderStore(params) {
       ${perkRows}
       <h3 class="store-h">Coming at launch</h3>
       <div class="store-item"><div class="store-main"><span class="store-icon">💳</span>
-        <div><div class="store-name">Points packs</div><div class="small">500 BP $2.99 · 1,200 BP $5.99 · 3,000 BP $11.99 (USD) — real-money packs switch on at launch, with accounts.</div></div></div>
+        <div><div class="store-name">Points packs</div><div class="small">500 BP $2.99${priceApprox(2.99)} · 1,200 BP $5.99${priceApprox(5.99)} · 3,000 BP $11.99${priceApprox(11.99)} (USD) — real-money packs switch on at launch, with accounts.</div></div></div>
         <div class="store-buy"><button type="button" class="btn" disabled>Coming at launch</button></div></div>
       <div class="store-item"><div class="store-main"><span class="store-icon">⭐</span>
-        <div><div class="store-name">CheckBall Premium</div><div class="small">US$4.99/mo or US$29.99/yr — or 3,000 BP for 30 days once accounts land. <a href="#/premium" style="text-decoration:underline">See what Premium includes</a>.</div></div></div>
+        <div><div class="store-name">CheckBall Premium</div><div class="small">US$2.99/mo${priceApprox(2.99)} or US$19.99/yr${priceApprox(19.99)} — or 3,000 BP for 30 days once accounts land. <a href="#/premium" style="text-decoration:underline">See what Premium includes</a>.</div></div></div>
         <div class="store-buy"><button type="button" class="btn" disabled>Coming at launch</button></div></div>
       </section>
       <section ${panelAttrs("cosmetics")}>
@@ -3441,7 +3472,8 @@ function renderPremium() {
     <div class="hint-row"><span class="hint-k">Badge</span><span>A Premium badge and exclusive cosmetics, including on your share cards.</span></div>
     <div class="hint-row"><span class="hint-k">Stats</span><span>A personal stats page — best scores, history, records.</span></div>
   </div>
-  <p class="small"><b>US$4.99/month</b> or <b>US$29.99/year</b>. Or redeem <b>3,000 BP</b> for 30 days (once per 90 days, no points boost on redeemed months) once accounts land.</p>
+  <p class="small"><b>US$2.99/month${priceApprox(2.99)}</b> or <b>US$19.99/year${priceApprox(19.99)}</b>. Or redeem <b>3,000 BP</b> for 30 days (once per 90 days, no points boost on redeemed months) once accounts land.</p>
+  <p class="small">Prices in US dollars; local equivalents are approximate — exact local pricing arrives at checkout at launch.</p>
   <div class="row-flex"><button type="button" class="btn" disabled>Coming at launch</button>
   <a class="btn ghost" href="#/store">Earn BP in the Store</a></div></div>`;
 }
