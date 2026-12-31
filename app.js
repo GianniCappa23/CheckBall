@@ -187,17 +187,20 @@ function setAcctOpen(open) {
 function closePopouts() { setHeatOpen(false); setAcctOpen(false); }
 function renderStreakPill() { if (heatOpen) renderHeatDropdown(); if (acctOpen) renderAcctDropdown(); }
 
-/* ---------- account (Phase 1 stub) ----------
-   No auth backend exists yet. isSignedIn() is the single seam: the
-   Firebase phase replaces it (and accountProfile()) with real auth
-   state and the account popout's guest/signed-in render branches —
-   both already built below — light up unchanged. Test seam:
+/* ---------- account (Phase 1.5: real Firebase accounts) ----------
+   isSignedIn() remains the single seam the rest of the app reads.
+   The Firebase block below keeps window.__cbSignedIn /
+   window.__cbProfile in sync with the real auth state
+   (onAuthStateChanged), so every render branch built in Phase 1
+   lights up unchanged. Manual test seam (used by the e2e suite):
    window.__cbSignedIn = true forces the signed-in branch, with
-   optional window.__cbProfile = { name, email }. */
+   optional window.__cbProfile = { name, email, photo }. If Firebase
+   never loads (offline, CDN blocked), the seam simply stays in
+   guest mode and the whole app runs locally, exactly as in Phase 1. */
 function isSignedIn() { return window.__cbSignedIn === true; }
 function accountProfile() {
   const p = window.__cbProfile || {};
-  return { name: p.name || "Ball Knower", email: p.email || "player@example.com" };
+  return { name: p.name || "Ball Knower", email: p.email || "player@example.com", photo: p.photo || "" };
 }
 function accountDropdownHTML() {
   const bp = loadBP();
@@ -220,6 +223,7 @@ function accountDropdownHTML() {
       <a class="acct-row" href="#/premium"><span aria-hidden="true">⭐</span> Premium</a>
       <a class="acct-row" href="#/archive"><span aria-hidden="true">🗂️</span> Archive</a>
       <a class="acct-row" href="#/about"><span aria-hidden="true">ℹ️</span> About</a>
+      <a class="acct-row" href="#/privacy"><span aria-hidden="true">🔒</span> Privacy</a>
     </nav>`;
   if (isSignedIn()) {
     const p = accountProfile();
@@ -230,6 +234,7 @@ function accountDropdownHTML() {
       </div>
       ${stats}
       ${links}
+      <button type="button" class="acct-row acct-delete"><span aria-hidden="true">🗑️</span> Delete my account</button>
       <button type="button" class="acct-row acct-logout"><span aria-hidden="true">🚪</span> Log out</button>`;
   }
   return `<button type="button" class="pop-x" data-close-popouts aria-label="Close">✕</button><div class="acct-head">
@@ -238,16 +243,314 @@ function accountDropdownHTML() {
       <div class="acct-bp">🪙 ${bp.balance} BP</div></div>
     </div>
     <div class="acct-actions">
-      <button type="button" class="btn acct-signin" disabled>Sign in</button>
-      <button type="button" class="btn ghost acct-create" disabled>Create account</button>
+      <button type="button" class="btn acct-signin">Sign in</button>
+      <button type="button" class="btn ghost acct-create">Create account</button>
     </div>
-    <p class="small acct-note">Coming at launch — accounts will save your points, streaks and premium across devices.</p>
+    <p class="small acct-note">Sign in with Google to save your points, streaks and premium across devices. Guests play free, but their BP balance is capped at ${GUEST_BP_CAP}.</p>
     ${stats}
     ${links}`;
 }
 function isPremium() {
   const q = (location.hash.split("?")[1] || "") + "&" + (location.search || "");
   return new URLSearchParams(q).get("premium") === "1";
+}
+
+/* ================= FIREBASE ACCOUNTS (Phase 1.5) =================
+   Real accounts via Firebase Auth (Google sign-in) + Firestore
+   cloud saves, per POINTS_DESIGN.md Phase 1.5 item 11 and loophole
+   1d. The web config below is a public client identifier (it ships
+   in every visitor's page source); security lives in the Firestore
+   rules (users/{uid} self-only) and Firebase Auth, not in hiding it.
+   FAILURE MODE IS GUEST MODE: if the compat SDKs fail to load
+   (offline, CDN blocked, jsdom tests) cbAuth stays null, every
+   function below no-ops, and the app runs fully on local storage.
+   TEST SEAM: if window.__cbFirebase = { auth, db } exists (the e2e
+   suite's in-memory fake), it is used instead of the real SDK and
+   must expose the small compat subset used here:
+   auth.onAuthStateChanged / signInWithPopup / signInWithRedirect /
+   signOut / currentUser, db.collection("users").doc(uid) with
+   get / set / delete. window.__cbInitFirebase re-runs the wiring so
+   tests can inject the fake after boot. */
+const FIREBASE_CONFIG = {
+  apiKey: "AIzaSyBb79LLcCh3meMT_aAd72sEqnQ9LqHS1ZU",
+  authDomain: "checkball-255f7.firebaseapp.com",
+  projectId: "checkball-255f7",
+  storageBucket: "checkball-255f7.firebasestorage.app",
+  messagingSenderId: "454282432742",
+  appId: "1:454282432742:web:6ef0487c990ba9c3d46b27"
+};
+/* Guests (signed out) can hold at most this much BP — design doc
+   Phase 1.5: "Guests: BP capped at 200, no premium redemption." */
+const GUEST_BP_CAP = 200;
+let cbAuth = null, cbDb = null, cbUser = null;
+let cbAdoptedUid = null;   // uid whose cloud doc has been merged in; write-through only runs after adoption
+let cbSaveTimer = null;
+let cbDeleting = false;    // suppresses write-through while an account deletion is in flight
+
+function cbFirebaseInit() {
+  try {
+    if (window.__cbFirebase && window.__cbFirebase.auth) {
+      /* Test seam wins over the real SDK, even if the SDK loaded
+         first — the suite injects its fake after boot. */
+      if (cbAuth === window.__cbFirebase.auth) return;
+      cbAuth = window.__cbFirebase.auth;
+      cbDb = window.__cbFirebase.db || null;
+    } else if (window.firebase && firebase.initializeApp && firebase.auth) {
+      if (cbAuth) return;
+      if (!firebase.apps || !firebase.apps.length) firebase.initializeApp(FIREBASE_CONFIG);
+      cbAuth = firebase.auth();
+      cbDb = firebase.firestore ? firebase.firestore() : null;
+    }
+    if (cbAuth && cbAuth.onAuthStateChanged) cbAuth.onAuthStateChanged(cbOnAuthState);
+  } catch (e) { cbAuth = null; cbDb = null; }
+}
+window.__cbInitFirebase = cbFirebaseInit;
+
+function cbUserDoc() {
+  if (!cbDb || !cbUser) return null;
+  try { return cbDb.collection("users").doc(cbUser.uid); } catch (e) { return null; }
+}
+
+function cbOnAuthState(user) {
+  cbUser = user || null;
+  if (user) {
+    window.__cbSignedIn = true;
+    window.__cbProfile = { name: user.displayName || "", email: user.email || "", photo: user.photoURL || "" };
+    renderAccountAvatar();
+    renderBPPill();
+    /* First signed-in load stamps bp.account.since inside
+       checkAchievements (the account tier's member-age clock) —
+       called explicitly here so it happens at sign-in, not at the
+       next puzzle finish. */
+    checkAchievements();
+    cbCloudAdopt();
+  } else {
+    window.__cbSignedIn = false;
+    delete window.__cbProfile;
+    cbAdoptedUid = null;
+    renderAccountAvatar();
+    if (acctOpen) renderAcctDropdown();
+  }
+}
+
+function cbSignIn() {
+  if (!cbAuth) return;
+  let provider = { providerId: "google.com" };
+  try {
+    if (window.firebase && firebase.auth && firebase.auth.GoogleAuthProvider) provider = new firebase.auth.GoogleAuthProvider();
+  } catch (e) {}
+  try {
+    const p = cbAuth.signInWithPopup(provider);
+    if (p && p.catch) p.catch(() => { try { cbAuth.signInWithRedirect(provider); } catch (e) {} });
+  } catch (e) {
+    try { cbAuth.signInWithRedirect(provider); } catch (e2) {}
+  }
+}
+
+function cbSignOut() {
+  if (cbAuth) {
+    try { const p = cbAuth.signOut(); if (p && p.catch) p.catch(() => {}); } catch (e) {}
+  }
+  /* The seam is cleared immediately (not only when the auth listener
+     fires) so the popout flips to the guest branch on the same tap —
+     and so the Phase 1 stub-seam logout path keeps working when no
+     Firebase is wired at all. */
+  window.__cbSignedIn = false;
+  delete window.__cbProfile;
+  cbUser = null;
+  renderAcctDropdown();
+}
+
+/* ---------- cloud sync ----------
+   The cloud doc users/{uid} holds the full BP store and the game-
+   state stores as JSON-shaped fields: { bp, state, hints, revives,
+   updatedAt }. Local storage remains the working copy and the
+   offline cache; the cloud is the cross-device master for signed-in
+   players.
+   MERGE RULE (sign-in adoption): if a cloud doc exists —
+   · BP store: the side with the HIGHER balance is the base (ties go
+     to the cloud). Ledger maps (awards, bonus, opens, achievements,
+     achSeen) are then UNIONED from both sides with cloud entries
+     winning key conflicts; cosmetics.owned is unioned; any other
+     top-level field missing from the base is filled from the other
+     side.
+   · Play state: games and plays are unioned per key. A play entry
+     present on both sides resolves to the cloud's, EXCEPT a local
+     FINISHED play beats a cloud unfinished one (a just-finished
+     game is never un-finished by a stale cloud copy); a game entry
+     present on both sides resolves to whichever holds the more
+     recent result, ties to the cloud.
+   · Hints wallet and premium-revive map: the cloud's copy when the
+     doc carries one, otherwise the local copy.
+   If no cloud doc exists, local state is uploaded as-is. Either way
+   the merged state is written back locally, re-uploaded once, and
+   write-through takes over from there. */
+function cbParseLS(key) {
+  try { const v = JSON.parse(localStorage.getItem(key)); return (v && typeof v === "object") ? v : null; } catch (e) { return null; }
+}
+function cbCloudSnapshot() {
+  return {
+    bp: loadBP(),
+    state: loadState(),
+    hints: cbParseLS(WKEY),
+    revives: cbParseLS(RKEY),
+    updatedAt: Date.now()
+  };
+}
+function cbMergeBP(localBP, cloudBP) {
+  if (!cloudBP || typeof cloudBP !== "object") return localBP;
+  const base = (cloudBP.balance || 0) >= (localBP.balance || 0) ? cloudBP : localBP;
+  const other = base === cloudBP ? localBP : cloudBP;
+  const merged = JSON.parse(JSON.stringify(base));
+  for (const k of Object.keys(other)) if (merged[k] == null) merged[k] = other[k];
+  for (const k of ["awards", "bonus", "opens", "achievements", "achSeen"]) {
+    merged[k] = Object.assign({}, (localBP && localBP[k]) || {}, (cloudBP && cloudBP[k]) || {});
+  }
+  const owned = new Set([...(((base.cosmetics || {}).owned) || []), ...(((other.cosmetics || {}).owned) || [])]);
+  merged.cosmetics = Object.assign({}, other.cosmetics || {}, base.cosmetics || {});
+  merged.cosmetics.owned = [...owned];
+  merged.cosmetics.equipped = Object.assign({}, ((other.cosmetics || {}).equipped) || {}, ((base.cosmetics || {}).equipped) || {});
+  return merged;
+}
+function cbLatestResultAt(g) {
+  let at = 0;
+  for (const r of Object.values((g && g.results) || {})) if (r && r.at > at) at = r.at;
+  return at;
+}
+function cbMergeState(localS, cloudS) {
+  if (!cloudS || typeof cloudS !== "object") return localS;
+  const merged = JSON.parse(JSON.stringify(localS || { games: {} }));
+  merged.games = merged.games || {};
+  for (const [id, cg] of Object.entries(cloudS.games || {})) {
+    const lg = merged.games[id];
+    if (!lg || cbLatestResultAt(cg) >= cbLatestResultAt(lg)) merged.games[id] = cg;
+  }
+  merged.plays = merged.plays || {};
+  for (const [k, cp] of Object.entries(cloudS.plays || {})) {
+    const lp = merged.plays[k];
+    if (!lp) merged.plays[k] = cp;
+    else if (!(lp.finished && !(cp && cp.finished))) merged.plays[k] = cp;
+  }
+  return merged;
+}
+async function cbCloudAdopt() {
+  const uid = cbUser && cbUser.uid;
+  if (!uid) return;
+  if (!cbDb) { cbAdoptedUid = uid; return; }
+  try {
+    const doc = cbUserDoc();
+    const snap = doc ? await doc.get() : null;
+    if (snap && snap.exists) {
+      const cloud = snap.data() || {};
+      const mergedBP = cbMergeBP(loadBP(), cloud.bp);
+      localStorage.setItem(BPKEY, JSON.stringify(mergedBP));
+      saveBP(loadBP()); // normalise through the usual defaults-merge + mirrors
+      const mergedState = cbMergeState(loadState(), cloud.state);
+      localStorage.setItem(SKEY, JSON.stringify(mergedState));
+      if (cloud.hints) localStorage.setItem(WKEY, JSON.stringify(cloud.hints));
+      else if (cbParseLS(WKEY)) { /* keep local wallet */ }
+      if (cloud.revives) localStorage.setItem(RKEY, JSON.stringify(cloud.revives));
+      saveState(loadState()); // refresh mirrors with the merged state
+    }
+  } catch (e) { /* cloud unreachable: keep playing on local state */ }
+  cbAdoptedUid = uid;
+  cbCloudSaveNow();
+  renderBPPill();
+  renderHintPill();
+  renderStreakPill();
+  route();
+}
+/* Write-through: debounced save of the full snapshot after any
+   state change. Hooked into mirrorWrite() (which saveState, saveBP,
+   the hint wallet and the freeze/revive consumers all funnel
+   through) plus usePremiumRevive, which writes its own key. Only
+   runs for a signed-in user whose adoption has completed, so a
+   pre-merge local state can never overwrite the cloud copy. */
+function cbCloudScheduleSave() {
+  if (cbDeleting || !cbUser || !cbDb || cbAdoptedUid !== cbUser.uid) return;
+  if (cbSaveTimer) clearTimeout(cbSaveTimer);
+  cbSaveTimer = setTimeout(cbCloudSaveNow, 800);
+}
+function cbCloudSaveNow() {
+  if (!cbUser || !cbDb) return Promise.resolve();
+  const doc = cbUserDoc();
+  if (!doc) return Promise.resolve();
+  try {
+    const p = doc.set(cbCloudSnapshot());
+    return (p && p.catch) ? p.catch(() => {}) : Promise.resolve();
+  } catch (e) { return Promise.resolve(); }
+}
+
+/* ---------- delete my account ----------
+   Order matters: the Firestore data doc is deleted FIRST, then the
+   local CheckBall state is cleared, then the Firebase Auth user is
+   deleted, then sign-out (a no-op once the user is gone). The Auth
+   user is never deleted before the data doc, so a failed auth
+   deletion can't orphan cloud data. If Firebase demands a recent
+   login for the auth deletion, the player is told to sign in again
+   and tap Delete again — the doc/local steps are already done and
+   safely repeat. */
+function cbClearLocalState() {
+  try {
+    localStorage.removeItem(SKEY);
+    localStorage.removeItem(BPKEY);
+    localStorage.removeItem(WKEY);
+    localStorage.removeItem(RKEY);
+  } catch (e) {}
+  try { document.cookie = "checkball_mirror=; max-age=0; path=/; SameSite=Lax"; } catch (e) {}
+  try {
+    if ("indexedDB" in window) {
+      const req = indexedDB.open("checkball_mirror", 1);
+      req.onsuccess = () => { try { req.result.transaction("kv", "readwrite").objectStore("kv").delete("mirror"); } catch (e) {} };
+    }
+  } catch (e) {}
+}
+async function cbDeleteAccount() {
+  if (!cbUser) return;
+  const user = cbUser;
+  cbDeleting = true;
+  try { const doc = cbUserDoc(); if (doc) await doc.delete(); } catch (e) {}
+  cbClearLocalState();
+  let recentLogin = false;
+  try { await user.delete(); }
+  catch (e) { if (e && e.code === "auth/requires-recent-login") recentLogin = true; }
+  try { if (cbAuth) await cbAuth.signOut(); } catch (e) {}
+  cbUser = null;
+  cbAdoptedUid = null;
+  window.__cbSignedIn = false;
+  delete window.__cbProfile;
+  cbDeleting = false;
+  closePopouts();
+  renderAccountAvatar();
+  renderBPPill();
+  renderHintPill();
+  if (recentLogin) {
+    showModal(`<h3 style="margin-top:0">One more step</h3>
+      <p class="small">Your CheckBall data has been deleted, but Firebase needs a fresh sign-in before it will delete the login itself. Sign in again to confirm deletion, then tap Delete again.</p>
+      <button class="btn" onclick="hideModal()">OK</button>`);
+  } else {
+    location.hash = "#/";
+    route();
+  }
+}
+function cbConfirmDelete() {
+  showModal(`<h3 style="margin-top:0">Delete your account?</h3>
+    <p class="small">This permanently deletes your CheckBall cloud save (Ball Points, streaks, results, cosmetics) and your sign-in. Local data on this device is cleared too. This can't be undone.</p>
+    <div class="row-flex"><button type="button" class="btn" id="cbDeleteConfirm">Yes, delete my account</button>
+    <button type="button" class="btn ghost" onclick="hideModal()">Cancel</button></div>`);
+  const btn = document.getElementById("cbDeleteConfirm");
+  if (btn) btn.addEventListener("click", () => { hideModal(); cbDeleteAccount(); });
+}
+
+/* Premium-by-BP redemption gate (design doc Phase 1.5/2): redeeming
+   3,000 BP for 30 days of Premium REQUIRES being signed in —
+   guests can't redeem at any balance. The redemption itself stays
+   behind the Premium page's "Coming at launch" UI until Stripe
+   lands (Phase 2); this gate is the rule the redemption path must
+   check, and it is enforced here from the moment accounts exist. */
+function canRedeemPremiumBP() {
+  if (!isSignedIn()) return false;
+  return loadBP().balance >= 3000;
 }
 
 /* ================= BALL POINTS (Phase 1) =================
@@ -327,6 +630,10 @@ function mirrorWrite() {
     if (s.length < 3800) document.cookie = "checkball_mirror=" + s + "; max-age=31536000; path=/; SameSite=Lax";
     idbMirrorWrite({ bp: localStorage.getItem(BPKEY), wallet: payload.wallet, state: st });
   } catch (e) {}
+  /* Phase 1.5 write-through: every save path in the app funnels
+     through this mirror write, so it doubles as the cloud-sync
+     trigger (debounced inside; no-ops for guests / pre-adoption). */
+  cbCloudScheduleSave();
 }
 function idbMirrorWrite(snapshot) {
   try {
@@ -445,7 +752,16 @@ function awardBP(gameId, date, opts) {
     dbl = (bp.buffs && bp.buffs.doubleUntil > Date.now()) ? 2 : 1;
     amt = base > 0 ? Math.max(1, Math.round(effBase * sm * pm * dbl)) : 0;
   }
-  const rec = { bp: amt, base, hardMult, streakMult: Math.round(sm * 100) / 100, premMult: pm, dblMult: dbl, revived, speedGated: gated, cashPremium: prem, archive, at: Date.now() };
+  /* GUEST CAP (Phase 1.5, design doc loophole 1d): while signed out,
+     an award can only credit what fits under GUEST_BP_CAP — the run
+     still records, at the reduced amount, with guestCap flagged so
+     the result line can say why. Signed-in players have no cap. */
+  let guestCapped = false;
+  if (!isSignedIn() && amt > 0) {
+    const room = Math.max(0, GUEST_BP_CAP - (bp.balance || 0));
+    if (amt > room) { amt = room; guestCapped = true; }
+  }
+  const rec = { bp: amt, base, hardMult, streakMult: Math.round(sm * 100) / 100, premMult: pm, dblMult: dbl, revived, speedGated: gated, cashPremium: prem, archive, guestCap: guestCapped, at: Date.now() };
   bp.awards[akey] = rec;
   bp.balance += amt; bp.totalEarned += amt;
   saveBP(bp);
@@ -457,7 +773,7 @@ function awardBP(gameId, date, opts) {
 function bpAwardFor(gameId, date) { return loadBP().awards[gameId + ":" + date] || null; }
 function bpLineHTML(gameId, date) {
   const rec = bpAwardFor(gameId, date);
-  if (!rec || (rec.bp <= 0 && !rec.speedGated && !(rec.archive && rec.base > 0))) return "";
+  if (!rec || (rec.bp <= 0 && !rec.speedGated && !rec.guestCap && !(rec.archive && rec.base > 0))) return "";
   /* Archive plays show the flat archive rate, not a multiplier
      breakdown (none applied — economy rebalance, 31 Dec 2026). */
   let line = rec.archive
@@ -465,6 +781,7 @@ function bpLineHTML(gameId, date) {
     : `+${rec.bp} BP <span class="bp-detail">(base ${rec.base}${rec.hardMult ? ` × hard ${rec.hardMult}` : ""} × streak ${rec.streakMult.toFixed(1)}${rec.premMult > 1 ? " × premium 1.5" : ""}${rec.dblMult > 1 ? " × double 2.0" : ""})</span>`;
   if (rec.revived) line += `<br><span class="bp-detail">Revive used — points halved.</span>`;
   if (rec.speedGated) line += `<br><span class="bp-detail">Solved very fast — minimum points awarded.</span>`;
+  if (rec.guestCap) line += `<br><span class="bp-detail">Guest cap ${GUEST_BP_CAP} BP — sign in for the full economy.</span>`;
   return `<p class="sub bp-line">🪙 ${line}</p>`;
 }
 function bpShareLine(gameId, date) {
@@ -499,8 +816,16 @@ function checkDailyBonus(date) {
   const ids = ["shotchart", "thatgame", "twin", "runnerup"];
   if (isTuesdayKey(date)) ids.push("tree");
   if (!ids.every(id => dailyFinished(id, date))) return;
+  /* Guest cap applies to the bonus too: credit what fits; if
+     nothing fits, leave the day unclaimed so a player who signs in
+     later the same day can still earn it in full. */
+  let amt = 30;
+  if (!isSignedIn()) {
+    amt = Math.min(amt, Math.max(0, GUEST_BP_CAP - (bp.balance || 0)));
+    if (amt <= 0) return;
+  }
   bp.bonus[date] = 1;
-  bp.balance += 30; bp.totalEarned += 30;
+  bp.balance += amt; bp.totalEarned += amt;
   saveBP(bp);
   renderBPPill();
 }
@@ -696,8 +1021,14 @@ function checkAchievements() {
     if (!active) continue;
     for (const a of list) {
       if (!bp.achievements[a.id] && a.done()) {
-        bp.achievements[a.id] = { at: Date.now(), bp: a.bp || 0 };
-        if (a.bp) { bp.balance += a.bp; bp.totalEarned += a.bp; }
+        /* Guest cap: the unlock is permanent and recorded either
+           way, but a signed-out player's BP credit is limited to
+           what fits under the cap (the record stores what was
+           actually credited). */
+        let credit = a.bp || 0;
+        if (credit > 0 && !isSignedIn()) credit = Math.min(credit, Math.max(0, GUEST_BP_CAP - (bp.balance || 0)));
+        bp.achievements[a.id] = { at: Date.now(), bp: credit };
+        if (credit > 0) { bp.balance += credit; bp.totalEarned += credit; }
         if (a.grant && !bp.cosmetics.owned.includes(a.grant)) bp.cosmetics.owned.push(a.grant);
         changed = true;
       }
@@ -889,6 +1220,7 @@ function usePremiumRevive(gameId, date) {
   try { m = JSON.parse(localStorage.getItem(RKEY)) || {}; } catch (e) {}
   m[gameId + ":" + date] = 1;
   localStorage.setItem(RKEY, JSON.stringify(m));
+  cbCloudScheduleSave(); // this store writes its own key, outside mirrorWrite
 }
 /* p = element-id prefix (unique per game). effectText says what a revive
    grants in that game. adPhase: null | "playing" | "claim". */
@@ -1329,6 +1661,7 @@ async function route() {
     if (parts[0] === "achievements") return renderAchievements();
     if (parts[0] === "premium") return renderPremium();
     if (parts[0] === "about") return renderAbout();
+    if (parts[0] === "privacy") return renderPrivacy();
     return renderHome();
   } catch (e) {
     view.innerHTML = `<div class="panel"><h2>Something's off</h2><p class="small">${esc(e.message)}</p><p><a class="btn" href="#/">Back home</a></p></div>`;
@@ -3530,6 +3863,22 @@ function renderAbout() {
   <p class="small"><b>🔁 Revives</b> — lose a game and you're offered a revive before the answer is revealed: watch an ad (simulated in this preview) to keep playing. Premium members get one free revive per game per day, no ad. What a revive grants depends on the game — extra guesses in Shot Chart Easy and Name That Game, one extra pick in Stat Twin and Runner-Up, a heart refill in Shot Chart Hard (where each revive also costs points: 10 for an ad revive, 5 for a Premium free one), one extra check in Trade Tree. Revives are noted on your result.</p>
   <p class="small"><b>🪙 Ball Points (BP)</b> — finishing a puzzle earns BP: better play pays more, each game's streak multiplies its payout (the Heat Check dropdown in the header shows your current multipliers), and any run finished after a revive earns at half rate. Implausibly fast finishes earn the minimum — points reward playing, not replaying. BP is spent in the <a href="#/store" style="text-decoration:underline">Store</a> on hints, revives, streak freezes, archive passes and cosmetics. It never converts to money or anything with real-world value.</p>
   <div class="yt-box"><div><b>Watch NBAnalytics on YouTube</b><span>The NBA analytics channel behind CheckBall — new videos and Shorts every week.</span></div><a class="btn yt-btn" href="https://www.youtube.com/@NBAnalytics23" target="_blank" rel="noopener">▶ @NBAnalytics23</a></div>
+  <p class="small"><b>🔒 Privacy</b> — what data the site holds (almost none), and how to delete your account: see the <a href="#/privacy" style="text-decoration:underline">Privacy Policy</a>.</p>
+  <p class="small">CheckBall is a fan project. Not affiliated with the NBA.</p></div>`;
+}
+
+/* ================= PRIVACY ================= */
+function renderPrivacy() {
+  view.innerHTML = `<a class="back-link" href="#/">← All games</a>
+  <div class="panel"><h2 style="margin-top:0">Privacy Policy</h2>
+  <p class="small">CheckBall is a small fan-made games site. This page explains, in plain English, what data the site holds and what you can do about it.</p>
+  <p class="small"><b>Playing as a guest.</b> If you don't sign in, everything stays on your device: your Ball Points, streaks, results and settings are stored in your browser (local storage, plus a cookie and an IndexedDB backup so a casual clear doesn't wipe them). Nothing about your play is sent to us.</p>
+  <p class="small"><b>Signing in.</b> Sign-in is optional and uses Google (via Firebase Authentication). When you sign in we receive your Google account email address, display name and profile photo, and we store your game data — Ball Points, streaks, puzzle results, hints, cosmetics and achievements — in a cloud database (Google Firestore) tied to your account, so it follows you across devices. That's the whole list: we don't collect anything else about you, and we never see your Google password.</p>
+  <p class="small"><b>Payments.</b> Premium subscriptions and points packs are handled by Stripe. Your card details go to Stripe, never to us — we hold no payment-card data at all, only the fact that a purchase happened.</p>
+  <p class="small"><b>Advertising.</b> Once approved, the site will show ads through Google AdSense. Google and its partners may use cookies to serve and measure those ads, including personalised ads where you've consented to that in your Google settings. Premium members will see no ads.</p>
+  <p class="small"><b>Cookies.</b> The site itself sets one functional cookie (a backup copy of your game state) and, once ads are live, AdSense cookies as described above. There is no other tracking or analytics.</p>
+  <p class="small"><b>Deleting your account.</b> Signed-in players can delete their account at any time from the Account menu in the header ("Delete my account"). That permanently deletes your cloud save and your sign-in, and clears CheckBall data stored on the device you're using. It can't be undone.</p>
+  <p class="small"><b>Contact.</b> Questions about your data: giannicapomolla@gmail.com.</p>
   <p class="small">CheckBall is a fan project. Not affiliated with the NBA.</p></div>`;
 }
 
@@ -3541,8 +3890,9 @@ function renderAbout() {
    popout closes it (route() also closes both on navigation). Focus
    stays on the button while open — a disclosure pattern, with the
    popout's links reachable by Tab. The Account popout's Log out row
-   (signed-in stub branch only) clears the test seam and re-renders
-   the guest branch. */
+   signs out of Firebase (when wired) and clears the seam, then
+   re-renders the guest branch; Sign in / Create account start the
+   Google flow; Delete my account opens its confirm step. */
 (function wireHeaderPopouts() {
   const heatBtn = $("#heatBtn"), heatDD = $("#heatDropdown");
   const acctBtn = $("#acctBtn"), acctDD = $("#acctDropdown");
@@ -3557,15 +3907,27 @@ function renderAbout() {
     acctBtn.addEventListener("click", e => { e.stopPropagation(); setAcctOpen(!acctOpen); });
     acctDD.addEventListener("click", e => {
       if (e.target.closest("[data-close-popouts]")) { setAcctOpen(false); return; }
+      if (e.target.closest(".acct-signin") || e.target.closest(".acct-create")) {
+        /* Both buttons start the same Google sign-in (Phase 1.5):
+           a first-time player creates their account in the Google
+           flow itself. The auth listener flips the popout to the
+           signed-in branch when it completes. */
+        e.stopPropagation();
+        cbSignIn();
+        return;
+      }
+      if (e.target.closest(".acct-delete")) {
+        e.stopPropagation();
+        cbConfirmDelete();
+        return;
+      }
       if (e.target.closest(".acct-logout")) {
         /* stopPropagation: the re-render replaces the clicked button,
            so by the time the event reached the document handler its
            target would be detached and look like an outside click —
            the popout must stay open on the guest branch. */
         e.stopPropagation();
-        window.__cbSignedIn = false;
-        delete window.__cbProfile;
-        renderAcctDropdown();
+        cbSignOut();
         return;
       }
       if (e.target.closest("a")) setAcctOpen(false);
@@ -3584,5 +3946,6 @@ function renderAbout() {
   });
 })();
 
+cbFirebaseInit();
 idbMirrorRestore();
 route();
