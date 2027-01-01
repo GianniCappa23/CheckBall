@@ -1181,8 +1181,8 @@ const COSMETICS = [
   { id: "theme-hardwood", cat: "theme", key: "hardwood", name: "Hardwood", kind: "App theme", price: 400, desc: "Warm parquet tones — the light theme." },
   { id: "share-gold", cat: "share", key: "gold", name: "Gold Card", kind: "Share-card theme", price: 600, desc: "Your share cards go gold." },
   { id: "share-neon", cat: "share", key: "neon", name: "Neon Card", kind: "Share-card theme", price: 600, desc: "Your share cards go neon — deep-space dark with a cyan glow." },
-  { id: "flame-blue", cat: "flame", key: "blue", name: "Blue Flame", kind: "Flame style", price: 250, desc: "Streak flames burn blue (a CSS tint on the 🔥)." },
-  { id: "flame-gold", cat: "flame", key: "gold", name: "Gold Flame", kind: "Flame style", price: 450, desc: "Streak flames burn gold (a CSS tint on the 🔥)." },
+  { id: "flame-blue", cat: "flame", key: "blue", name: "Blue Flame", kind: "Flame style", price: 250, desc: "Streak flames burn blue." },
+  { id: "flame-gold", cat: "flame", key: "gold", name: "Gold Flame", kind: "Flame style", price: 450, desc: "Streak flames burn gold." },
   { id: "court-frost", cat: "court", key: "frost", name: "Frost Court", kind: "Shot-chart court tint · Seasonal", price: 400, seasonal: true, desc: "An icy tint over the Shot Chart court. Summer Drop — on sale until 31 January." },
   /* Profile pictures (cat "pic"): emoji-based avatar art, variant is a
      CSS tint/composition on the 🏀 — no image files. The default
@@ -1190,8 +1190,8 @@ const COSMETICS = [
      always owned and aren't listed here; equipped.pic/frame === null
      means the default. premiumFree items show a 0-BP Claim button
      while Premium is active and their normal BP price otherwise. */
-  { id: "pic-retro", cat: "pic", key: "retro", name: "Retro Ball", kind: "Profile picture", price: 250, desc: "A vintage tan-leather ball from the peach-basket era (a CSS tint on the 🏀)." },
-  { id: "pic-neon", cat: "pic", key: "neon", name: "Neon Ball", kind: "Profile picture", price: 400, desc: "A glowing neon ball for night games (a CSS tint on the 🏀)." },
+  { id: "pic-retro", cat: "pic", key: "retro", name: "Retro Ball", kind: "Profile picture", price: 250, desc: "A vintage tan-leather ball from the peach-basket era." },
+  { id: "pic-neon", cat: "pic", key: "neon", name: "Neon Ball", kind: "Profile picture", price: 400, desc: "A glowing neon ball for night games." },
   { id: "pic-crown", cat: "pic", key: "crown", name: "Crown Ball", kind: "Profile picture", price: 550, premiumFree: true, desc: "The ball, crowned. FREE for Premium members." },
   /* Profile frames (cat "frame"): CSS rings around the avatar. */
   { id: "frame-silver", cat: "frame", key: "silver", name: "Silver Ring", kind: "Profile frame", price: 300, desc: "A clean silver ring around your avatar." },
@@ -1201,7 +1201,7 @@ const COSMETICS = [
      the Premium Store section of the Store page — never in the
      normal lists. Same buy/claim/equip machinery once Premium is
      active; non-premium players see them locked. */
-  { id: "pic-diamond", cat: "pic", key: "diamond", name: "Diamond Ball", kind: "Profile picture · Premium", price: 750, premiumStore: true, desc: "An ice-cold diamond ball (a CSS tint on the 🏀). Premium Store exclusive." },
+  { id: "pic-diamond", cat: "pic", key: "diamond", name: "Diamond Ball", kind: "Profile picture · Premium", price: 750, premiumStore: true, desc: "An ice-cold diamond ball. Premium Store exclusive." },
   { id: "frame-aurora", cat: "frame", key: "aurora", name: "Aurora Ring", kind: "Profile frame · Premium", price: 300, premiumFree: true, premiumStore: true, desc: "A shimmering aurora ring around your avatar. FREE for Premium members." },
   { id: "share-royal", cat: "share", key: "royal", name: "Royal Card", kind: "Share-card theme · Premium", price: 650, premiumStore: true, desc: "Your share cards go royal purple. Premium Store exclusive." },
   /* Achievement reward (unlisted: true): never sold or listed in any
@@ -1212,9 +1212,9 @@ const COSMETICS = [
      each ISO week; the rest are unbuyable and unlisted until their
      week comes around. They live in COSMETICS so the standard
      buy/equip handlers work on them. */
-  { id: "pic-frost", cat: "pic", key: "frost", name: "Frost Ball", kind: "Profile picture · Limited", price: 400, limited: true, desc: "An ice-cold ball (a CSS tint on the 🏀). Limited — this week only." },
+  { id: "pic-frost", cat: "pic", key: "frost", name: "Frost Ball", kind: "Profile picture · Limited", price: 400, limited: true, desc: "An ice-cold ball. Limited — this week only." },
   { id: "frame-flame", cat: "frame", key: "flame", name: "Flame Ring", kind: "Profile frame · Limited", price: 400, limited: true, desc: "A burning orange ring around your avatar. Limited — this week only." },
-  { id: "pic-eclipse", cat: "pic", key: "eclipse", name: "Eclipse Ball", kind: "Profile picture · Limited", price: 400, limited: true, desc: "A blackout ball (a CSS tint on the 🏀). Limited — this week only." },
+  { id: "pic-eclipse", cat: "pic", key: "eclipse", name: "Eclipse Ball", kind: "Profile picture · Limited", price: 400, limited: true, desc: "A blackout ball. Limited — this week only." },
 ];
 const LIMITED_POOL = COSMETICS.filter(c => c.limited);
 /* ISO week number (Mon-start, first-Thursday rule) for the rotation. */
@@ -1241,6 +1241,12 @@ function seasonalAvailable(item) {
   const m = new Date().getMonth(); // Dec (11) / Jan (0) window for the Summer Drop
   return m === 11 || m === 0;
 }
+/* Listing icon for a flame style: the item's own 🔥 carries that
+   style's tint (the .flame-prev-<key> rules in style.css use the
+   same filter values as the equipped body.flame-* rules), so Blue
+   Flame's icon burns blue in the Store and Inventory even before
+   the style is bought or equipped. */
+function flameItemIcon(c) { return `<span class="flame-prev flame-prev-${c.key}" aria-hidden="true">🔥</span>`; }
 function applyCosmetics() {
   const eq = loadBP().cosmetics.equipped;
   const de = document.documentElement;
@@ -3640,7 +3646,7 @@ function renderStore(params) {
     else action = `<button type="button" class="btn" data-equip="${c.id}">Equip</button>`;
     const icon = c.cat === "pic" ? avatarHTML("store-av", c.key, null)
       : c.cat === "frame" ? avatarHTML("store-av", null, c.key)
-      : c.cat === "theme" ? "🎨" : c.cat === "share" ? "🃏" : c.cat === "flame" ? "🔥" : "🧊";
+      : c.cat === "theme" ? "🎨" : c.cat === "share" ? "🃏" : c.cat === "flame" ? flameItemIcon(c) : "🧊";
     const priceLine = owned ? "Owned" : claimable ? "FREE for Premium · or " + c.price + " BP" : c.price + " BP";
     return `<div class="store-item">
       <div class="store-main"><span class="store-icon">${icon}</span>
@@ -3906,7 +3912,7 @@ function renderInventory() {
     const equipped = bp.cosmetics.equipped[c.cat] === c.key;
     const icon = c.cat === "pic" ? avatarHTML("store-av", c.key, null)
       : c.cat === "frame" ? avatarHTML("store-av", null, c.key)
-      : c.cat === "theme" ? "🎨" : c.cat === "share" ? "🃏" : c.cat === "flame" ? "🔥" : "🧊";
+      : c.cat === "theme" ? "🎨" : c.cat === "share" ? "🃏" : c.cat === "flame" ? flameItemIcon(c) : "🧊";
     const action = equipped
       ? `<button type="button" class="btn ghost" data-unequip="${c.cat}">Equipped ✓ — unequip</button>`
       : `<button type="button" class="btn" data-equip="${c.id}">Equip</button>`;

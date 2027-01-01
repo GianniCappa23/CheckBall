@@ -555,8 +555,18 @@ button.acct-logout{color:#f4536a}
 .store-buy{display:flex;align-items:center;gap:9px;flex:0 1 auto;flex-wrap:wrap;margin-left:auto;min-width:0;max-width:100%}
 .store-buy .btn{max-width:100%}
 .store-buy .small{min-width:0}
+/* The buy/claim buttons arrive wrapped in a <span data-cos> etc.;
+   making that wrapper a wrapping inline-flex turns the button and
+   its "Need X more BP" note into flex items that wrap onto separate
+   lines instead of colliding when space runs out. */
+.store-buy>span{display:inline-flex;align-items:center;gap:9px;flex-wrap:wrap;min-width:0;max-width:100%}
 @media (max-width:600px){
-  .store-buy{flex:1 1 100%;margin-left:0}
+  /* Phone widths (1 Jan 2027): the whole card stacks — text block
+     full-width on top, action row full-width below it — so nothing
+     squeezes side-by-side or runs under the buttons. */
+  .store-item{flex-direction:column}
+  .store-main{flex:0 1 auto;width:100%}
+  .store-buy{flex:1 1 auto;width:100%;margin-left:0}
 }
 
 /* Cosmetics: flame tints are CSS filters over the 🔥 glyph (the glyph
@@ -565,6 +575,12 @@ button.acct-logout{color:#f4536a}
 .flame-ico{display:inline-block}
 body.flame-blue .flame-ico{filter:hue-rotate(185deg) saturate(2.6)}
 body.flame-gold .flame-ico{filter:sepia(1) saturate(3.4) hue-rotate(2deg) brightness(1.15)}
+/* Listing previews: a flame style's own Store/Inventory icon wears
+   its tint even while unequipped — same filter values as above,
+   scoped to the item's icon element only. */
+.flame-prev{display:inline-block}
+.flame-prev-blue{filter:hue-rotate(185deg) saturate(2.6)}
+.flame-prev-gold{filter:sepia(1) saturate(3.4) hue-rotate(2deg) brightness(1.15)}
 /* Frost Court: a cool tint over the Shot Chart court SVG only. */
 body.frost-court-on .sc-court svg{filter:hue-rotate(150deg) saturate(.6) brightness(1.18)}
 /* Gold Card share theme. */
