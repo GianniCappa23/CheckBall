@@ -19,10 +19,15 @@ a{color:inherit;text-decoration:none}
 button{font-family:var(--font);cursor:pointer}
 .hidden{display:none!important}
 
-/* ad placeholders */
-.ad-slot{border:1.5px dashed #39445a;color:var(--faint);display:flex;align-items:center;justify-content:center;
-  font-size:.78rem;letter-spacing:.14em;text-transform:uppercase;border-radius:8px;background:#0e1219}
-.ad-rail{width:150px;height:600px;writing-mode:vertical-rl}
+/* RESERVED AD SLOTS — hidden until AdSense approves (Gianni, 1 Jan 2027:
+   the dashed placeholder boxes were removed from view).
+   Every slot stays in the DOM as an empty [data-ad-slot] anchor at the exact
+   spot its ad will occupy — full placement map in DESIGN.md, "Ad placements
+   (reserved)". TO GO LIVE: drop the ad unit into each anchor, remove the
+   `hidden` attributes, and change .ad-slot below back to a visible display
+   (the size rules under it preserve each slot's intended geometry). */
+.ad-slot{display:none}
+.ad-rail{width:150px;height:600px}
 .ad-banner{height:56px;margin:10px 0 0}
 .ad-footer{height:80px;margin:26px 0 6px}
 /* Ad rails sit BELOW the header in stacking (header z-index 30,

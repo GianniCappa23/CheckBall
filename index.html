@@ -14,12 +14,14 @@
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
 <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-3112631760506677" crossorigin="anonymous"></script>
-<link rel="stylesheet" href="style.css?v=20261230-22">
+<link rel="stylesheet" href="style.css?v=20270101-1">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🏀</text></svg>">
 </head>
 <body>
-<div class="rail rail-left" aria-hidden="true"><div class="ad-slot ad-rail">(Ads will be here)</div></div>
-<div class="rail rail-right" aria-hidden="true"><div class="ad-slot ad-rail">(Ads will be here)</div></div>
+<!-- AD SLOT "rail-left": reserved desktop side rail (150x600), fixed left of the page column, shown >=1240px. Empty + hidden until AdSense approves — see DESIGN.md "Ad placements (reserved)". -->
+<div class="rail rail-left" aria-hidden="true"><div class="ad-slot ad-rail" data-ad-slot="rail-left" hidden></div></div>
+<!-- AD SLOT "rail-right": reserved desktop side rail (150x600), fixed right of the page column, shown >=1240px. -->
+<div class="rail rail-right" aria-hidden="true"><div class="ad-slot ad-rail" data-ad-slot="rail-right" hidden></div></div>
 
 <div class="page">
   <header class="site-header">
@@ -47,11 +49,13 @@
     </nav>
   </header>
 
-  <div class="ad-banner-mobile" aria-hidden="true"><div class="ad-slot ad-banner">(Ads will be here)</div></div>
+  <!-- AD SLOT "banner-mobile": reserved banner directly under the header, mobile only (<=760px). -->
+  <div class="ad-banner-mobile" aria-hidden="true"><div class="ad-slot ad-banner" data-ad-slot="banner-mobile" hidden></div></div>
 
   <main id="view" class="view"></main>
 
-  <div class="ad-slot ad-footer" aria-hidden="true">(Ads will be here)</div>
+  <!-- AD SLOT "footer-site": reserved banner below the main view, above the site footer — present on every page/route. -->
+  <div class="ad-slot ad-footer" data-ad-slot="footer-site" aria-hidden="true" hidden></div>
 
   <footer class="site-footer">
     <p>CheckBall — daily NBA games built on real stats and real play-by-play. Not affiliated with the NBA.</p>
@@ -63,11 +67,11 @@
 
 <div id="modal" class="modal hidden" role="dialog" aria-modal="true"></div>
 
-<script src="https://www.gstatic.com/firebasejs/10.12.5/firebase-app-compat.js?v=20261230-22"></script>
-<script src="https://www.gstatic.com/firebasejs/10.12.5/firebase-auth-compat.js?v=20261230-22"></script>
-<script src="https://www.gstatic.com/firebasejs/10.12.5/firebase-firestore-compat.js?v=20261230-22"></script>
-<script src="assets/portraits_embed.js?v=20261230-22"></script>
-<script src="assets/silhouettes_embed.js?v=20261230-22"></script>
-<script src="app.js?v=20261230-22"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.5/firebase-app-compat.js?v=20270101-1"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.5/firebase-auth-compat.js?v=20270101-1"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.5/firebase-firestore-compat.js?v=20270101-1"></script>
+<script src="assets/portraits_embed.js?v=20270101-1"></script>
+<script src="assets/silhouettes_embed.js?v=20270101-1"></script>
+<script src="app.js?v=20270101-1"></script>
 </body>
 </html>

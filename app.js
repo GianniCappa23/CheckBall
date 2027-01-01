@@ -1306,8 +1306,8 @@ function revivedLine(n) { return n > 0 ? `\nRevived ×${n}` : ""; }
 /* ---------- revive system (site-wide, owner spec 30 Dec 2026) ----------
    Losing a game shows a revive prompt INSTEAD of the reveal: while the
    prompt is pending, the answer/result/share are never rendered. The
-   player either revives (simulated ad, ~3s, over an "(Ads will be here)"
-   placeholder — or, for Premium, ONE free instant revive per game mode
+   player either revives (simulated ad, ~3s, over the reserved
+   "revive-banner" ad slot — or, for Premium, ONE free instant revive per game mode
    per day) or gives up, and only then is the finished/revealed state
    stored. Pending prompts live in the play state, so a reload re-shows
    the prompt, still with no reveal.
@@ -1334,7 +1334,8 @@ function revivePromptHTML(p, gameId, date, adPhase, effectText) {
   return `<div class="revive-box" id="${p}RevivePrompt">
     <p style="font-size:1.15rem;margin:0 0 4px"><b>💔 That's a loss… unless you revive.</b></p>
     <p class="small">${effectText}</p>
-    <div class="ad-slot ad-banner" aria-hidden="true">(Ads will be here)</div>
+    <!-- AD SLOT "revive-banner": reserved banner inside the revive prompt (post-loss, pre-reveal) — where the rewarded revive ad will sit. Hidden until AdSense approves; see DESIGN.md. -->
+    <div class="ad-slot ad-banner" data-ad-slot="revive-banner" aria-hidden="true" hidden></div>
     <div class="row-flex mt">
       ${credits > 0 ? `<button type="button" class="btn" id="${p}ReviveCredit">🎟 Use revive credit (${credits} held) — instant, no ad</button>` : ""}
       ${prem ? `<button type="button" class="btn" id="${p}ReviveFree">⚡ Premium free revive — no ad</button>` : ""}
@@ -1872,7 +1873,8 @@ function gameShell(g, date, archive, inner) {
       <p>${fmtDate(date)}${archive ? " · Archive puzzle" : ""}</p></div>
       ${inner}
     </div>
-    <div class="ad-slot ad-footer" aria-hidden="true">(Ads will be here)</div>`;
+    <!-- AD SLOT "footer-game": reserved banner at the bottom of every game page, below the game panel / results. See DESIGN.md "Ad placements (reserved)". -->
+    <div class="ad-slot ad-footer" data-ad-slot="footer-game" aria-hidden="true" hidden></div>`;
 }
 function guessDots(used, total, won) {
   return `<div class="guess-bar">${Array.from({ length: total }, (_, i) =>
