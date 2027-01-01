@@ -45,6 +45,7 @@ button{font-family:var(--font);cursor:pointer}
 .site-header{position:relative;z-index:30;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:16px 2px 12px;border-bottom:2px solid var(--line)}
 .brand{display:flex;align-items:center;gap:10px;flex:none;min-width:0}
 .brand-ball{flex:none;display:flex;align-items:center;justify-content:center;font-size:2.35rem;line-height:1}
+.brand-mark{display:block;width:2.35rem;height:2.35rem}
 .brand-name{font-family:var(--font-display);font-weight:800;font-size:1.55rem;letter-spacing:.06em;white-space:nowrap;line-height:1}
 .brand-name em{font-style:normal;color:var(--orange)}
 .site-nav{display:flex;align-items:center;gap:8px;flex-wrap:nowrap;justify-content:flex-start;flex:1}
@@ -62,6 +63,7 @@ button{font-family:var(--font);cursor:pointer}
 @media(max-width:600px){
   .site-header{gap:8px 10px;padding-top:12px}
   .brand-ball{font-size:2rem}
+  .brand-mark{width:2rem;height:2rem}
   .brand-name{font-size:1.28rem}
   /* Mobile header (owner fix, 31 Dec 2026): the nav drops to its own
      full-width row under the brand, and the pill row wraps inside the
@@ -120,6 +122,7 @@ button{font-family:var(--font);cursor:pointer}
   .header-stats .streak-pill b{font-size:.8rem}
   .header-stats .pill-icon{font-size:.8rem}
   .brand-ball{font-size:1.8rem}
+  .brand-mark{width:1.8rem;height:1.8rem}
   .brand-name{font-size:1.18rem}
   .nav-link{font-size:.85rem;padding:6px 1px}
   .acct-avatar-sm{width:20px;height:20px;font-size:.8rem}
