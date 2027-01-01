@@ -239,7 +239,6 @@ function accountDropdownHTML() {
       ${stats}
       ${links}
       <a class="acct-row" href="${CUSTOMER_PORTAL_URL}" target="_blank" rel="noopener"><span aria-hidden="true">💳</span> Manage subscription</a>
-      <button type="button" class="acct-row acct-delete"><span aria-hidden="true">🗑️</span> Delete my account</button>
       <button type="button" class="acct-row acct-logout"><span aria-hidden="true">🚪</span> Log out</button>`;
   }
   return `<button type="button" class="pop-x" data-close-popouts aria-label="Close">✕</button><div class="acct-head">
@@ -4013,9 +4012,12 @@ function renderPrivacy() {
   <p class="small"><b>Payments.</b> Premium subscriptions and points packs are handled by Stripe. Your card details go to Stripe, never to us — we hold no payment-card data at all, only the fact that a purchase happened.</p>
   <p class="small"><b>Advertising.</b> Once approved, the site will show ads through Google AdSense. Google and its partners may use cookies to serve and measure those ads, including personalised ads where you've consented to that in your Google settings. Premium members will see no ads.</p>
   <p class="small"><b>Cookies.</b> The site itself sets one functional cookie (a backup copy of your game state) and, once ads are live, AdSense cookies as described above. There is no other tracking or analytics.</p>
-  <p class="small"><b>Deleting your account.</b> Signed-in players can delete their account at any time from the Account menu in the header ("Delete my account"). That permanently deletes your cloud save and your sign-in, and clears CheckBall data stored on the device you're using. It can't be undone.</p>
+  <p class="small"><b>Deleting your account.</b> Signed-in players can delete their account at any time with the "Delete my account" button at the bottom of this page. That permanently deletes your cloud save and your sign-in, and clears CheckBall data stored on the device you're using. It can't be undone.</p>
   <p class="small"><b>Contact.</b> Questions about your data: giannicapomolla@gmail.com.</p>
-  <p class="small">CheckBall is a fan project. Not affiliated with the NBA.</p></div>`;
+  <p class="small">CheckBall is a fan project. Not affiliated with the NBA.</p>${isSignedIn() ? `
+  <p style="margin:16px 0 2px"><button type="button" class="btn danger privacy-delete"><span aria-hidden="true">🗑️</span> Delete my account</button></p>` : ""}</div>`;
+  const delBtn = view.querySelector(".privacy-delete");
+  if (delBtn) delBtn.addEventListener("click", cbConfirmDelete);
 }
 
 /* Header popout wiring (Heat Check + Account): each button toggles
@@ -4028,7 +4030,8 @@ function renderPrivacy() {
    popout's links reachable by Tab. The Account popout's Log out row
    signs out of Firebase (when wired) and clears the seam, then
    re-renders the guest branch; Sign in / Create account start the
-   Google flow; Delete my account opens its confirm step. */
+   Google flow. Account deletion lives on the Privacy page, whose
+   Delete button opens the same confirm step (cbConfirmDelete). */
 (function wireHeaderPopouts() {
   const heatBtn = $("#heatBtn"), heatDD = $("#heatDropdown");
   const acctBtn = $("#acctBtn"), acctDD = $("#acctDropdown");
@@ -4050,11 +4053,6 @@ function renderPrivacy() {
            signed-in branch when it completes. */
         e.stopPropagation();
         cbSignIn();
-        return;
-      }
-      if (e.target.closest(".acct-delete")) {
-        e.stopPropagation();
-        cbConfirmDelete();
         return;
       }
       if (e.target.closest(".acct-logout")) {
