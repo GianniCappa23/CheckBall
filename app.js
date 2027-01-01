@@ -202,6 +202,10 @@ function accountProfile() {
   const p = window.__cbProfile || {};
   return { name: p.name || "Ball Knower", email: p.email || "player@example.com", photo: p.photo || "" };
 }
+/* Stripe Customer Portal login link (live 1 Jan 2027): signed-in
+   premium members manage or cancel their subscription here. Public
+   shareable link, not a secret — source of truth PAYMENTS_LIVE.md. */
+const CUSTOMER_PORTAL_URL = "https://billing.stripe.com/p/login/00w7sK9mCapl6W9fXZc3m00";
 function accountDropdownHTML() {
   const bp = loadBP();
   /* The popout's achievements stat counts ALL tiers: unlocked
@@ -234,6 +238,7 @@ function accountDropdownHTML() {
       </div>
       ${stats}
       ${links}
+      <a class="acct-row" href="${CUSTOMER_PORTAL_URL}" target="_blank" rel="noopener"><span aria-hidden="true">💳</span> Manage subscription</a>
       <button type="button" class="acct-row acct-delete"><span aria-hidden="true">🗑️</span> Delete my account</button>
       <button type="button" class="acct-row acct-logout"><span aria-hidden="true">🚪</span> Log out</button>`;
   }
