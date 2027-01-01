@@ -537,6 +537,7 @@ button.acct-logout{color:#f4536a}
 .prem-lock a{text-decoration:underline}
 .buff-cd{color:var(--gold);font-weight:700;font-size:.92rem}
 .buff-active{color:var(--green);font-weight:700}
+.store-item.inv-dim{opacity:.55}
 /* Store item cards (layout audited 31 Dec 2026): icon + text block
    on the left, action block on the right on wide screens; the text
    chain carries min-width:0 all the way down so descriptions wrap

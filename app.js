@@ -222,6 +222,7 @@ function accountDropdownHTML() {
       <div class="acct-stat"><b>${bp.totalEarned}</b><span>BP earned</span></div>
     </div>`;
   const links = `<nav class="acct-links">
+      ${isSignedIn() ? `<a class="acct-row" href="#/inventory"><span aria-hidden="true">🎒</span> Inventory</a>` : ""}
       <a class="acct-row" href="#/achievements"><span aria-hidden="true">🏆</span> My Achievements</a>
       <a class="acct-row" href="#/store"><span aria-hidden="true">🛒</span> Store</a>
       <a class="acct-row" href="#/premium"><span aria-hidden="true">⭐</span> Premium</a>
@@ -1767,6 +1768,7 @@ async function route() {
       storeTab = "perks"; // a fresh Store visit opens on Perks; in-page tab switches re-render directly and keep the choice
       return renderStore(params);
     }
+    if (parts[0] === "inventory") { inventoryTab = "cosmetics"; return renderInventory(); }
     if (parts[0] === "achievements") return renderAchievements();
     if (parts[0] === "premium") return renderPremium();
     if (parts[0] === "premium-success") return renderPremiumSuccess();
@@ -3863,6 +3865,145 @@ function renderStore(params) {
       });
     }, 20000);
   }
+}
+
+/* ================= INVENTORY (1 Jan 2027) =================
+   Everything the player owns, in one place — reached from the top
+   of the account menu (#/inventory). Two tabs, modelled on the
+   Store's tab pattern:
+   · Cosmetics — owned items only, grouped by category: Rings
+     (cat "frame") and Icons (cat "pic") first — the names Gianni
+     asked for — then App themes, Share cards, Flame styles and
+     Court tints, so nothing owned is hidden. The default Classic
+     Ball icon and Bronze Ring are owned-by-default rows, exactly
+     as the avatar system treats them (equipped.pic/frame === null
+     means the default). Equip/unequip uses the SAME state writes
+     as the Store (cosmetics.equipped[cat] = key / null, saveBP,
+     applyCosmetics) — no parallel equip logic.
+   · Perks — what the player currently holds, read from the
+     existing state only: purchased hints (hint wallet), revive
+     credits, streak freezes, an active Archive Day Pass, and the
+     Premium Store buffs (bp.buffs). The Double Points Pass shows
+     active/inactive + time remaining; buffs never bought render
+     as greyed "Not owned" rows. No economy or pricing changes. */
+let inventoryTab = "cosmetics";
+const INV_TABS = [
+  { id: "cosmetics", label: "🎨 Cosmetics" },
+  { id: "perks", label: "🎁 Perks" },
+];
+const INV_COS_GROUPS = [
+  { cat: "frame", label: "Rings" },
+  { cat: "pic", label: "Icons" },
+  { cat: "theme", label: "App themes" },
+  { cat: "share", label: "Share cards" },
+  { cat: "flame", label: "Flame styles" },
+  { cat: "court", label: "Court tints" },
+];
+function renderInventory() {
+  checkAchievements();
+  const bp = loadBP();
+  const invCosRow = c => {
+    const equipped = bp.cosmetics.equipped[c.cat] === c.key;
+    const icon = c.cat === "pic" ? avatarHTML("store-av", c.key, null)
+      : c.cat === "frame" ? avatarHTML("store-av", null, c.key)
+      : c.cat === "theme" ? "🎨" : c.cat === "share" ? "🃏" : c.cat === "flame" ? "🔥" : "🧊";
+    const action = equipped
+      ? `<button type="button" class="btn ghost" data-unequip="${c.cat}">Equipped ✓ — unequip</button>`
+      : `<button type="button" class="btn" data-equip="${c.id}">Equip</button>`;
+    return `<div class="store-item">
+      <div class="store-main"><span class="store-icon">${icon}</span>
+        <div><div class="store-name">${esc(c.name)} <span class="tag">${esc(c.kind)}</span></div><div class="small">${esc(c.desc)}</div>
+        <div class="small">Owned</div></div></div>
+      <div class="store-buy">${action}</div></div>`;
+  };
+  const invDefaultRow = cat => {
+    const isPic = cat === "pic";
+    const name = isPic ? "Classic Ball" : "Bronze Ring";
+    const kind = isPic ? "Profile picture · Default" : "Profile frame · Default";
+    const desc = isPic ? "Your starter ball — it turns gold while Premium is active." : "The standard thin bronze ring every player starts with.";
+    const equipped = bp.cosmetics.equipped[cat] === null;
+    return `<div class="store-item">
+      <div class="store-main"><span class="store-icon">${avatarHTML("store-av", null, null)}</span>
+        <div><div class="store-name">${name} <span class="tag">${kind}</span></div><div class="small">${desc}</div>
+        <div class="small">Owned</div></div></div>
+      <div class="store-buy">${equipped ? `<span class="small">Equipped ✓</span>` : `<button type="button" class="btn ghost" data-unequip="${cat}">Equip default</button>`}</div></div>`;
+  };
+  const cosGroups = INV_COS_GROUPS.map(g => {
+    let rows = "";
+    if (g.cat === "pic" || g.cat === "frame") rows += invDefaultRow(g.cat);
+    rows += COSMETICS.filter(c => c.cat === g.cat && bp.cosmetics.owned.includes(c.id)).map(invCosRow).join("");
+    if (!rows) rows = `<p class="small">Nothing here yet — find more in the <a href="#/store">Store</a>.</p>`;
+    return `<h3 class="store-h">${g.label}</h3>${rows}`;
+  }).join("");
+  /* Perks tab: held items first (only rows the player actually
+     holds), then the buff list — active/bought buffs as normal
+     rows, never-bought ones greyed as "Not owned". */
+  const held = [];
+  const purchHints = currentWallet().purchased;
+  if (purchHints > 0) held.push({ icon: "💡", name: "Purchased hints", line: `${purchHints} in your hint wallet — they never expire and refills never take them away.` });
+  if (bp.perks.reviveCredits > 0) held.push({ icon: "🎟", name: "Revive credits", line: `${bp.perks.reviveCredits} held — each applies instantly on a revive prompt, no simulated ad.` });
+  if (bp.perks.freezes > 0) held.push({ icon: "❄️", name: "Streak Freezes", line: `${bp.perks.freezes} held — auto-consumed when a missed day would break a streak of 2+.` });
+  if (hasArchivePass()) held.push({ icon: "🗂", name: "Archive Day Pass", line: "Active today — the full archive is unlocked until midnight." });
+  const heldRows = held.length ? held.map(h => `<div class="store-item">
+      <div class="store-main"><span class="store-icon">${h.icon}</span>
+        <div><div class="store-name">${h.name}</div><div class="small">${h.line}</div></div></div></div>`).join("")
+    : `<p class="small">You don't own any perks yet — see the <a href="#/store">Store</a>.</p>`;
+  const buffRows = BUFF_DEFS.map(def => {
+    const bought = !!((bp.buffs.lastBuy || {})[def.id]);
+    if (def.id === "double") {
+      const left = bp.buffs.doubleUntil - Date.now();
+      if (left > 0) return `<div class="store-item">
+      <div class="store-main"><span class="store-icon">${def.icon}</span>
+        <div><div class="store-name">${def.name} <span class="tag">Premium buff</span></div><div class="small">${def.desc}</div>
+        <div class="small"><span class="buff-active">Active — doubles until ${new Date(bp.buffs.doubleUntil).toLocaleString()} (${fmtCountdown(left)} left)</span></div></div></div></div>`;
+    }
+    const status = bought ? def.status(bp) + ` · last bought ${new Date(bp.buffs.lastBuy[def.id]).toLocaleDateString()}`
+      : "Not owned";
+    return `<div class="store-item${bought ? "" : " inv-dim"}">
+      <div class="store-main"><span class="store-icon">${def.icon}</span>
+        <div><div class="store-name">${def.name} <span class="tag">Premium buff</span></div><div class="small">${def.desc}</div>
+        <div class="small">${status}</div></div></div></div>`;
+  }).join("");
+  const tabBar = `<div class="mode-tabs store-tabs" role="tablist" aria-label="Inventory sections">${INV_TABS.map(t =>
+    `<button type="button" class="mode-tab ${inventoryTab === t.id ? "active" : ""}" role="tab" aria-selected="${inventoryTab === t.id}" data-inv-tab="${t.id}">${t.label}</button>`).join("")}</div>`;
+  const panelAttrs = id => `class="store-panel" data-inv-panel="${id}"${inventoryTab === id ? "" : " hidden"}`;
+  view.innerHTML = `<a class="back-link" href="#/">← All games</a>
+    ${toastHTML()}
+    <div class="panel">
+      <div class="game-head"><h2>🎒 Inventory</h2>
+      <p>Everything you own. Equip cosmetics here — perks apply automatically in your games. Buy more in the <a href="#/store">Store</a>.</p></div>
+      ${tabBar}
+      <section ${panelAttrs("cosmetics")}>
+      ${cosGroups}
+      </section>
+      <section ${panelAttrs("perks")}>
+      <h3 class="store-h">Held perks</h3>
+      ${heldRows}
+      <h3 class="store-h">Buffs</h3>
+      ${buffRows}
+      </section>
+    </div>`;
+  $$("[data-inv-tab]").forEach(btn => btn.addEventListener("click", () => {
+    if (inventoryTab === btn.dataset.invTab) return;
+    inventoryTab = btn.dataset.invTab;
+    renderInventory();
+  }));
+  $$("[data-equip]").forEach(btn => btn.addEventListener("click", () => {
+    const item = COSMETICS.find(c => c.id === btn.dataset.equip);
+    const cur = loadBP();
+    if (!item || !cur.cosmetics.owned.includes(item.id)) return;
+    cur.cosmetics.equipped[item.cat] = item.key;
+    saveBP(cur);
+    applyCosmetics();
+    renderInventory();
+  }));
+  $$("[data-unequip]").forEach(btn => btn.addEventListener("click", () => {
+    const cur = loadBP();
+    cur.cosmetics.equipped[btn.dataset.unequip] = null;
+    saveBP(cur);
+    applyCosmetics();
+    renderInventory();
+  }));
 }
 
 /* Achievements live on their own page since 31 Dec 2026 (the owner
