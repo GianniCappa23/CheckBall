@@ -350,8 +350,10 @@ function premiumSourceLabel() {
    must expose the small compat subset used here:
    auth.onAuthStateChanged / signInWithPopup / signInWithRedirect /
    signOut / currentUser, db.collection("users").doc(uid) with
-   get / set / delete. window.__cbInitFirebase re-runs the wiring so
-   tests can inject the fake after boot. */
+   get / set / delete, db.collection("stats").doc(dateKey).set for
+   the anonymous play counters, and FieldValue.increment (on the
+   fake object itself). window.__cbInitFirebase re-runs the wiring
+   so tests can inject the fake after boot. */
 const FIREBASE_CONFIG = {
   apiKey: "AIzaSyBb79LLcCh3meMT_aAd72sEqnQ9LqHS1ZU",
   authDomain: "checkball-255f7.firebaseapp.com",
@@ -390,6 +392,47 @@ window.__cbInitFirebase = cbFirebaseInit;
 function cbUserDoc() {
   if (!cbDb || !cbUser) return null;
   try { return cbDb.collection("users").doc(cbUser.uid); } catch (e) { return null; }
+}
+
+/* ---------- anonymous play counters ----------
+   One Firestore doc per day in the "stats" collection (doc id =
+   the visitor's LOCAL date, todayKey()), holding ten increment
+   fields: <game>_starts / <game>_finishes for sc, ntg, twin, ru,
+   tree. A start fires once per puzzle attempt, from setPlay — the
+   first interaction write of a play entry; a finish fires once when
+   an entry first lands finished. No account, uid or device info is
+   attached: the write is a bare FieldValue.increment on the day
+   doc, for guests and signed-in players alike. FIRE-AND-FORGET:
+   every failure (SDK absent, offline, rules not yet live) is
+   swallowed — counting must never block or break a game. */
+const STAT_PREFIX = { shotchart: "sc", "shotchart-hard": "sc", thatgame: "ntg", "twin-mc": "twin", "twin-hard": "twin", runnerup: "ru", tree: "tree" };
+function cbStatIncrement() {
+  try {
+    /* Test seam first (it wins over the real SDK in cbFirebaseInit
+       too); in production __cbFirebase never exists. */
+    if (window.__cbFirebase && window.__cbFirebase.FieldValue) return window.__cbFirebase.FieldValue.increment(1);
+    if (window.firebase && firebase.firestore && firebase.firestore.FieldValue) return firebase.firestore.FieldValue.increment(1);
+  } catch (e) {}
+  return null;
+}
+function cbCountPlay(prefix, kind) {
+  try {
+    if (!cbDb) return;
+    const inc = cbStatIncrement();
+    if (!inc) return;
+    const data = {};
+    data[prefix + "_" + kind] = inc;
+    const p = cbDb.collection("stats").doc(todayKey()).set(data, { merge: true });
+    if (p && p.catch) p.catch(() => {});
+  } catch (e) {}
+}
+/* Stat Twin writes BOTH mode entries on every save (and merely
+   switching mode tabs saves two blank entries), so a twin "start"
+   needs evidence of actual play in the entry, not just existence. */
+function twinPlayStarted(p) {
+  return !!(p && (p.finished || p.pickedCand != null || p.pickedIdx != null || p.wrongPick != null ||
+    (p.elim && p.elim.length) || (p.hardHints | 0) > 0 || (p.hintsUsed | 0) > 0 ||
+    (p.revivesUsed | 0) > 0 || p.revivePending));
 }
 
 function cbOnAuthState(user) {
@@ -1293,7 +1336,7 @@ function getPlay(id, date) {
   const s = loadState();
   return (s.plays && s.plays[id + ":" + date]) || null;
 }
-function setPlay(id, date, play) {
+function setPlay(id, date, play, opts) {
   const s = loadState();
   if (!s.plays) s.plays = {};
   /* Archive marker: a play FIRST saved under a date other than the
@@ -1306,6 +1349,32 @@ function setPlay(id, date, play) {
   const prev = s.plays[id + ":" + date];
   if (prev && prev.arc) play.arc = 1;
   else if (!prev && date !== todayKey()) play.arc = 1;
+  /* Anonymous play counters: __cs / __cf mark this entry as already
+     counted (start / finish) and are preserved across rebuild-saves
+     exactly like arc above, so a revive-and-refinish or an end-
+     screen re-save can never double-count. Every game's save() runs
+     only from interaction handlers, so a first counted write IS the
+     attempt's first interaction — except Stat Twin, whose dual-mode
+     save also writes the untouched mode's blank entry, hence the
+     evidence check. The twin legacy migration passes { silent: true }:
+     it relocates an old entry rather than starting an attempt, and
+     pre-marking the flags keeps the relocated entry from ever
+     counting later. */
+  const statPrefix = STAT_PREFIX[id];
+  if (statPrefix) {
+    const silent = !!(opts && opts.silent);
+    if (prev && prev.__cs) play.__cs = 1;
+    if (prev && prev.__cf) play.__cf = 1;
+    if (silent) { play.__cs = 1; if (play.finished) play.__cf = 1; }
+    if (!play.__cs && (id === "twin-mc" || id === "twin-hard" ? twinPlayStarted(play) : true)) {
+      play.__cs = 1;
+      if (!silent) cbCountPlay(statPrefix, "starts");
+    }
+    if (!play.__cf && play.finished) {
+      play.__cf = 1;
+      if (!silent) cbCountPlay(statPrefix, "finishes");
+    }
+  }
   s.plays[id + ":" + date] = play;
   saveState(s);
 }
@@ -2517,7 +2586,7 @@ async function gameTwin(date, archive) {
   const legacyPlay = getPlay("twin", date);
   if (legacyPlay) {
     const target = legacyPlay.mode === "hard" ? "twin-hard" : "twin-mc";
-    if (!getPlay(target, date)) setPlay(target, date, legacyPlay);
+    if (!getPlay(target, date)) setPlay(target, date, legacyPlay, { silent: true });
   }
   function blankModeState() {
     return { done: false, won: false, outcomeText: "", hintsUsed: 0, pickedCand: null, pickedIdx: null,
@@ -4154,11 +4223,12 @@ function renderPrivacy() {
   view.innerHTML = `<a class="back-link" href="#/">← All games</a>
   <div class="panel"><h2 style="margin-top:0">Privacy Policy</h2>
   <p class="small">CheckBall is a small fan-made games site. This page explains, in plain English, what data the site holds and what you can do about it.</p>
-  <p class="small"><b>Playing as a guest.</b> If you don't sign in, everything stays on your device: your Ball Points, streaks, results and settings are stored in your browser (local storage, plus a cookie and an IndexedDB backup so a casual clear doesn't wipe them). Nothing about your play is sent to us.</p>
+  <p class="small"><b>Playing as a guest.</b> If you don't sign in, everything stays on your device: your Ball Points, streaks, results and settings are stored in your browser (local storage, plus a cookie and an IndexedDB backup so a casual clear doesn't wipe them). Your own play data never leaves your device — the one exception is the anonymous daily tally below, which carries no identity at all.</p>
+  <p class="small"><b>Anonymous play counts.</b> Signed in or not, the site counts how many times each game is started and finished each day, so we can see which games actually get played. It's just numbers on a day: no account, name, device or anything else about you is attached to the count.</p>
   <p class="small"><b>Signing in.</b> Sign-in is optional and uses Google (via Firebase Authentication). When you sign in we receive your Google account email address, display name and profile photo, and we store your game data — Ball Points, streaks, puzzle results, hints, cosmetics and achievements — in a cloud database (Google Firestore) tied to your account, so it follows you across devices. That's the whole list: we don't collect anything else about you, and we never see your Google password.</p>
   <p class="small"><b>Payments.</b> Premium subscriptions and points packs are handled by Stripe. Your card details go to Stripe, never to us — we hold no payment-card data at all, only the fact that a purchase happened.</p>
   <p class="small"><b>Advertising.</b> Once approved, the site will show ads through Google AdSense. Google and its partners may use cookies to serve and measure those ads, including personalised ads where you've consented to that in your Google settings. Premium members will see no ads.</p>
-  <p class="small"><b>Cookies.</b> The site itself sets one functional cookie (a backup copy of your game state) and, once ads are live, AdSense cookies as described above. There is no other tracking or analytics.</p>
+  <p class="small"><b>Cookies.</b> The site itself sets one functional cookie (a backup copy of your game state) and, once ads are live, AdSense cookies as described above. Apart from the anonymous play counts above, there is no other tracking or analytics.</p>
   <p class="small"><b>Deleting your account.</b> Signed-in players can delete their account at any time with the "Delete my account" button at the bottom of this page. That permanently deletes your cloud save and your sign-in, and clears CheckBall data stored on the device you're using. It can't be undone.</p>
   <p class="small"><b>Contact.</b> Questions about your data: giannicapomolla@gmail.com.</p>
   <p class="small">CheckBall is a fan project. Not affiliated with the NBA.</p>${isSignedIn() ? `
