@@ -270,10 +270,10 @@ function accountDropdownHTML() {
    1,200 BP $5.99 · 3,000 BP $11.99, all USD. */
 const PAYMENTS = {
   PREMIUM_MONTHLY: "https://buy.stripe.com/00w7sK9mCapl6W9fXZc3m00",
-  PREMIUM_YEARLY: "https://buy.stripe.com/eVq8w06aq551dkx135c3m01",
-  PACK_500: "https://buy.stripe.com/aFa4gydCSfJF4018vxc3m02",
+  PREMIUM_YEARLY: "https://buy.stripe.com/eVq8wO6aq551dkx135c3m01",
+  PACK_500: "https://buy.stripe.com/aFa4gydCSfJF4O18vxc3m02",
   PACK_1200: "https://buy.stripe.com/00wbJ0fL0apl1BP7rtc3m03",
-  PACK_3000: "https://buy.stripe.com/6oU00igP400L80d7rtc3m04"
+  PACK_3000: "https://buy.stripe.com/6oU00igP40OL80d7rtc3m04"
 };
 window.PAYMENTS = PAYMENTS; // e2e seam: tests swap in dummy links to exercise the wiring
 function paymentLink(key) {
